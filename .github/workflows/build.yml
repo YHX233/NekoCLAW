@@ -1,0 +1,47 @@
+name: Build ARM Binaries
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-action@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Build ARM64
+        run: cargo build --release --target aarch64-unknown-linux-musl -p nekoclaw
+
+      - name: Upload ARM64
+        uses: actions/upload-artifact@v4
+        with:
+          name: nekoclaw-linux-arm64
+          path: target/aarch64-unknown-linux-musl/release/nekoclaw
+
+  build-arm32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-action@stable
+        with:
+          targets: arm-unknown-linux-musleabihf
+
+      - name: Build ARM32
+        run: cargo build --release --target arm-unknown-linux-musleabihf -p nekoclaw
+
+      - name: Upload ARM32
+        uses: actions/upload-artifact@v4
+        with:
+          name: nekoclaw-linux-arm32
+          path: target/arm-unknown-linux-musleabihf/release/nekoclaw

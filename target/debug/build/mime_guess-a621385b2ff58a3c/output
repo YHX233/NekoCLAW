@@ -1,0 +1,1 @@
+cargo:rustc-env=MIME_TYPES_GENERATED_PATH=/Users/yhx/devs/NekoClaw/target/debug/build/mime_guess-a621385b2ff58a3c/out/mime_types_generated.rs

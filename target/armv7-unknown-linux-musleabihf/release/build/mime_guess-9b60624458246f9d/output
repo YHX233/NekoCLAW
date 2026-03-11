@@ -1,0 +1,1 @@
+cargo:rustc-env=MIME_TYPES_GENERATED_PATH=/Users/yhx/devs/NekoClaw/target/armv7-unknown-linux-musleabihf/release/build/mime_guess-9b60624458246f9d/out/mime_types_generated.rs

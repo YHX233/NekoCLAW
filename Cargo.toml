@@ -1,0 +1,92 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nekoclaw",
+    "crates/nekoclaw-gateway",
+    "crates/nekoclaw-auth",
+    "crates/nekoclaw-llm",
+    "crates/nekoclaw-tools",
+    "crates/nekoclaw-context",
+    "crates/nekoclaw-skills",
+    "crates/nekoclaw-web",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["NekoCLAW Team"]
+license = "MIT"
+repository = "https://github.com/nekoclaw/nekoclaw"
+
+[workspace.dependencies]
+tokio = { version = "1.44", features = ["full"] }
+tokio-tungstenite = "0.26"
+tokio-rustls = "0.26"
+rustls-pemfile = "2.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
+jsonwebtoken = "9.3"
+argon2 = "0.5"
+rand = "0.9"
+base64 = "0.22"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+ratatui = "0.29"
+crossterm = { version = "0.28", features = ["event-stream"] }
+futures = "0.3"
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+reqwest-eventsource = "0.6"
+bytes = "1.10"
+pin-project-lite = "0.2"
+regex = "1.11"
+glob = "0.3"
+walkdir = "2.5"
+notify = "8.0"
+dirs = "6.0"
+sha2 = "0.10"
+hex = "0.4"
+once_cell = "1.21"
+parking_lot = "0.12"
+dashmap = "6.1"
+clap = { version = "4.5", features = ["derive", "env"] }
+axum = { version = "0.8", features = ["ws", "macros"] }
+axum-extra = { version = "0.10", features = ["typed-header"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
+hyper = { version = "1.6", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full"] }
+http-body-util = "0.1"
+mime = "0.3"
+tempfile = "3.18"
+serde_yaml = "0.9"
+url = "2.5"
+urlencoding = "2.1"
+
+nekoclaw-gateway = { path = "crates/nekoclaw-gateway" }
+nekoclaw-auth = { path = "crates/nekoclaw-auth" }
+nekoclaw-llm = { path = "crates/nekoclaw-llm" }
+nekoclaw-tools = { path = "crates/nekoclaw-tools" }
+nekoclaw-context = { path = "crates/nekoclaw-context" }
+nekoclaw-skills = { path = "crates/nekoclaw-skills" }
+nekoclaw-web = { path = "crates/nekoclaw-web" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

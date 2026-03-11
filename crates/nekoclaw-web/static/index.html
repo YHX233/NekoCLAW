@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NekoCLAW</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div id="app">
+        <header class="header">
+            <h1 class="logo">🐱 NekoCLAW</h1>
+            <div class="status" id="status">Connecting...</div>
+        </header>
+        
+        <main class="main">
+            <div class="auth-container" id="auth-container">
+                <div class="auth-box">
+                    <h2>Authorization Required</h2>
+                    <p>This gateway is locked. Please authorize via CLI or enter an authorization code.</p>
+                    
+                    <form id="auth-form">
+                        <div class="form-group">
+                            <label for="code">Authorization Code</label>
+                            <input type="text" id="code" name="code" placeholder="Enter code (e.g., 123456 or XXXX-XXXX-XXXX-XXXX)" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="device-name">Device Name</label>
+                            <input type="text" id="device-name" name="device_name" placeholder="My Browser" required>
+                        </div>
+                        <button type="submit" class="btn-primary">Authorize</button>
+                    </form>
+                    
+                    <div id="auth-error" class="error-message" style="display: none;"></div>
+                </div>
+            </div>
+            
+            <div class="chat-container" id="chat-container" style="display: none;">
+                <div class="messages" id="messages"></div>
+                <div class="input-container">
+                    <textarea id="message-input" placeholder="Type a message..." rows="1"></textarea>
+                    <button id="send-btn" class="btn-primary">Send</button>
+                </div>
+            </div>
+        </main>
+    </div>
+    
+    <script src="/static/app.js"></script>
+</body>
+</html>
