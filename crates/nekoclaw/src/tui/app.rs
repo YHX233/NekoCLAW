@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 
 use nekoclaw_auth::{AuthCode, Device, PendingAuthRequest};
+use nekoclaw_llm::LlmProvider;
 
 #[derive(Debug, Clone)]
 pub struct SessionInfo {
@@ -36,6 +37,20 @@ pub enum LogLevel {
     Error,
 }
 
+#[derive(Debug, Clone)]
+pub struct ChatMessage {
+    pub role: ChatRole,
+    pub content: String,
+    pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ChatRole {
+    User,
+    Assistant,
+    System,
+}
+
 impl LogLevel {
     pub fn color(&self) -> ratatui::style::Color {
         use ratatui::style::Color;
@@ -48,13 +63,34 @@ impl LogLevel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AppMode {
+    Main,
+    Settings,
+    ProviderSelect,
+    ModelSelect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SettingsTab {
+    General,
+    Providers,
+    Models,
+    Gateway,
+}
+
 pub struct App {
     pub running: bool,
     pub version: String,
     pub gateway_url: String,
     pub model: String,
+    pub provider: String,
     pub start_time: Instant,
     pub is_locked: bool,
+    
+    pub mode: AppMode,
+    pub settings_tab: SettingsTab,
+    pub settings_selected: usize,
     
     pub sessions: Vec<SessionInfo>,
     pub active_session: Option<String>,
@@ -69,9 +105,15 @@ pub struct App {
     pub input: String,
     pub input_mode: InputMode,
     pub messages: Vec<String>,
+    pub chat_messages: Vec<ChatMessage>,
     
     pub selected_tab: usize,
     pub scroll_offset: usize,
+    
+    pub providers: Vec<(LlmProvider, bool)>,
+    pub available_models: Vec<String>,
+    pub selected_provider: usize,
+    pub selected_model: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,14 +123,20 @@ pub enum InputMode {
 }
 
 impl App {
-    pub fn new(version: String, gateway_url: String, model: String) -> Self {
+    pub fn new(version: String, gateway_url: String, model: String, provider: String) -> Self {
+        let providers = nekoclaw_llm::get_available_providers();
+        
         Self {
             running: true,
             version,
             gateway_url,
             model,
+            provider,
             start_time: Instant::now(),
             is_locked: true,
+            mode: AppMode::Main,
+            settings_tab: SettingsTab::General,
+            settings_selected: 0,
             sessions: vec![SessionInfo {
                 id: "main".to_string(),
                 name: "main".to_string(),
@@ -117,9 +165,55 @@ impl App {
             input: String::new(),
             input_mode: InputMode::Normal,
             messages: Vec::new(),
+            chat_messages: Vec::new(),
             selected_tab: 0,
             scroll_offset: 0,
+            providers,
+            available_models: Vec::new(),
+            selected_provider: 0,
+            selected_model: 0,
         }
+    }
+    
+    pub fn enter_settings(&mut self) {
+        self.mode = AppMode::Settings;
+        self.settings_tab = SettingsTab::General;
+        self.settings_selected = 0;
+    }
+    
+    pub fn enter_provider_select(&mut self) {
+        self.mode = AppMode::ProviderSelect;
+        self.selected_provider = 0;
+    }
+    
+    pub fn enter_model_select(&mut self) {
+        self.mode = AppMode::ModelSelect;
+        self.selected_model = 0;
+    }
+    
+    pub fn exit_special_mode(&mut self) {
+        self.mode = AppMode::Main;
+        self.input_mode = InputMode::Normal;
+    }
+    
+    pub fn next_settings_tab(&mut self) {
+        self.settings_tab = match self.settings_tab {
+            SettingsTab::General => SettingsTab::Providers,
+            SettingsTab::Providers => SettingsTab::Models,
+            SettingsTab::Models => SettingsTab::Gateway,
+            SettingsTab::Gateway => SettingsTab::General,
+        };
+        self.settings_selected = 0;
+    }
+    
+    pub fn prev_settings_tab(&mut self) {
+        self.settings_tab = match self.settings_tab {
+            SettingsTab::General => SettingsTab::Gateway,
+            SettingsTab::Providers => SettingsTab::General,
+            SettingsTab::Models => SettingsTab::Providers,
+            SettingsTab::Gateway => SettingsTab::Models,
+        };
+        self.settings_selected = 0;
     }
     
     pub fn tick(&mut self) {
@@ -154,6 +248,17 @@ impl App {
         self.messages.push(msg);
         if self.messages.len() > 50 {
             self.messages.remove(0);
+        }
+    }
+    
+    pub fn add_chat_message(&mut self, role: ChatRole, content: String) {
+        self.chat_messages.push(ChatMessage {
+            role,
+            content,
+            timestamp: Utc::now(),
+        });
+        if self.chat_messages.len() > 100 {
+            self.chat_messages.remove(0);
         }
     }
     

@@ -3,15 +3,25 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph},
+    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Tabs, Wrap},
     Frame,
 };
 
 use nekoclaw_auth::AuthCodeType;
+use nekoclaw_llm::LlmProvider;
 
-use super::app::{App, InputMode, SessionStatus};
+use super::app::{App, AppMode, InputMode, SessionStatus, SettingsTab};
 
 pub fn draw(f: &mut Frame, app: &App) {
+    match app.mode {
+        AppMode::Main => draw_main(f, app),
+        AppMode::Settings => draw_settings(f, app),
+        AppMode::ProviderSelect => draw_provider_select(f, app),
+        AppMode::ModelSelect => draw_model_select(f, app),
+    }
+}
+
+fn draw_main(f: &mut Frame, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
@@ -27,6 +37,391 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_sessions_table(f, app, chunks[1]);
     draw_main_area(f, app, chunks[2]);
     draw_input(f, app, chunks[3]);
+}
+
+fn draw_settings(f: &mut Frame, app: &App) {
+    let area = centered_rect(80, 80, f.area());
+    
+    f.render_widget(Clear, area);
+    
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .margin(1)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(10),
+            Constraint::Length(3),
+        ])
+        .split(area);
+    
+    let titles = vec!["General", "Providers", "Models", "Gateway"];
+    let tabs = Tabs::new(titles.iter().map(|t| Line::from(*t)).collect::<Vec<_>>())
+        .select(match app.settings_tab {
+            SettingsTab::General => 0,
+            SettingsTab::Providers => 1,
+            SettingsTab::Models => 2,
+            SettingsTab::Gateway => 3,
+        })
+        .block(
+            Block::default()
+                .title(" Settings ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan)),
+        )
+        .highlight_style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD));
+    
+    f.render_widget(tabs, chunks[0]);
+    
+    match app.settings_tab {
+        SettingsTab::General => draw_settings_general(f, app, chunks[1]),
+        SettingsTab::Providers => draw_settings_providers(f, app, chunks[1]),
+        SettingsTab::Models => draw_settings_models(f, app, chunks[1]),
+        SettingsTab::Gateway => draw_settings_gateway(f, app, chunks[1]),
+    }
+    
+    let help = Paragraph::new("Tab/→: Next tab | Shift+Tab/←: Prev tab | Esc: Close")
+        .style(Style::default().fg(Color::Gray))
+        .alignment(ratatui::layout::Alignment::Center);
+    f.render_widget(help, chunks[2]);
+}
+
+fn draw_settings_general(f: &mut Frame, app: &App, area: Rect) {
+    let text = vec![
+        Line::from(vec![
+            Span::styled("Version: ", Style::default().fg(Color::Cyan)),
+            Span::raw(&app.version),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Gateway URL: ", Style::default().fg(Color::Cyan)),
+            Span::raw(&app.gateway_url),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Current Provider: ", Style::default().fg(Color::Cyan)),
+            Span::styled(&app.provider, Style::default().fg(Color::Yellow)),
+        ]),
+        Line::from(vec![
+            Span::styled("Current Model: ", Style::default().fg(Color::Cyan)),
+            Span::styled(&app.model, Style::default().fg(Color::Yellow)),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Uptime: ", Style::default().fg(Color::Cyan)),
+            Span::raw(app.format_uptime()),
+        ]),
+        Line::from(vec![
+            Span::styled("Status: ", Style::default().fg(Color::Cyan)),
+            Span::styled(
+                if app.is_locked { "🔒 Locked" } else { "● Running" },
+                Style::default().fg(if app.is_locked { Color::Red } else { Color::Green }),
+            ),
+        ]),
+    ];
+    
+    let paragraph = Paragraph::new(text)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Blue)),
+        )
+        .wrap(Wrap { trim: true });
+    
+    f.render_widget(paragraph, area);
+}
+
+fn draw_settings_providers(f: &mut Frame, app: &App, area: Rect) {
+    let items: Vec<ListItem> = app
+        .providers
+        .iter()
+        .enumerate()
+        .map(|(i, (provider, configured))| {
+            let is_selected = i == app.settings_selected;
+            let is_active = provider.as_str() == app.provider;
+            
+            let status = if is_active {
+                "● "
+            } else if *configured {
+                "○ "
+            } else {
+                "✗ "
+            };
+            
+            let status_color = if is_active {
+                Color::Green
+            } else if *configured {
+                Color::Gray
+            } else {
+                Color::Red
+            };
+            
+            let style = if is_selected {
+                Style::default().bg(Color::DarkGray).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            
+            ListItem::new(Line::from(vec![
+                Span::styled(status, Style::default().fg(status_color)),
+                Span::styled(format!("{:12}", provider.as_str()), style),
+                Span::styled(
+                    if is_active {
+                        " [ACTIVE]"
+                    } else if *configured {
+                        " [configured]"
+                    } else {
+                        " [not configured]"
+                    },
+                    Style::default().fg(Color::Gray),
+                ),
+            ]))
+        })
+        .collect();
+    
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .title(" Providers (Enter to select) ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Blue)),
+        );
+    
+    f.render_widget(list, area);
+}
+
+fn draw_settings_models(f: &mut Frame, app: &App, area: Rect) {
+    let text = if app.available_models.is_empty() {
+        vec![
+            Line::from("No models loaded yet."),
+            Line::from(""),
+            Line::from("Use /provider models to fetch models from the current provider."),
+        ]
+    } else {
+        app.available_models
+            .iter()
+            .map(|m| Line::from(Span::raw(m)))
+            .collect()
+    };
+    
+    let paragraph = Paragraph::new(text)
+        .block(
+            Block::default()
+                .title(" Available Models ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Blue)),
+        )
+        .wrap(Wrap { trim: true });
+    
+    f.render_widget(paragraph, area);
+}
+
+fn draw_settings_gateway(f: &mut Frame, app: &App, area: Rect) {
+    let text = vec![
+        Line::from(vec![
+            Span::styled("Host: ", Style::default().fg(Color::Cyan)),
+            Span::raw("127.0.0.1"),
+        ]),
+        Line::from(vec![
+            Span::styled("Port: ", Style::default().fg(Color::Cyan)),
+            Span::raw("18765"),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("WebSocket: ", Style::default().fg(Color::Cyan)),
+            Span::raw(&app.gateway_url),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Max Connections: ", Style::default().fg(Color::Cyan)),
+            Span::raw("100"),
+        ]),
+        Line::from(vec![
+            Span::styled("Max Message Size: ", Style::default().fg(Color::Cyan)),
+            Span::raw("10MB"),
+        ]),
+    ];
+    
+    let paragraph = Paragraph::new(text)
+        .block(
+            Block::default()
+                .title(" Gateway Configuration ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Blue)),
+        )
+        .wrap(Wrap { trim: true });
+    
+    f.render_widget(paragraph, area);
+}
+
+fn draw_provider_select(f: &mut Frame, app: &App) {
+    let area = centered_rect(60, 70, f.area());
+    
+    f.render_widget(Clear, area);
+    
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .margin(1)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(10),
+            Constraint::Length(3),
+        ])
+        .split(area);
+    
+    let title = Paragraph::new("Select Provider")
+        .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
+        .alignment(ratatui::layout::Alignment::Center);
+    f.render_widget(title, chunks[0]);
+    
+    let items: Vec<ListItem> = app
+        .providers
+        .iter()
+        .enumerate()
+        .map(|(i, (provider, configured))| {
+            let is_selected = i == app.selected_provider;
+            let is_active = provider.as_str() == app.provider;
+            
+            let status = if is_active {
+                "● "
+            } else if *configured {
+                "○ "
+            } else {
+                "✗ "
+            };
+            
+            let status_color = if is_active {
+                Color::Green
+            } else if *configured {
+                Color::Gray
+            } else {
+                Color::Red
+            };
+            
+            let style = if is_selected {
+                Style::default().bg(Color::DarkGray).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            
+            ListItem::new(Line::from(vec![
+                Span::styled(status, Style::default().fg(status_color)),
+                Span::styled(format!("{:12}", provider.as_str()), style),
+                Span::styled(
+                    if is_active {
+                        " [ACTIVE]"
+                    } else if *configured {
+                        " [ready]"
+                    } else {
+                        " [needs API key]"
+                    },
+                    Style::default().fg(Color::Gray),
+                ),
+            ]))
+        })
+        .collect();
+    
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan)),
+        )
+        .highlight_style(Style::default().bg(Color::Blue));
+    
+    f.render_widget(list, chunks[1]);
+    
+    let help = Paragraph::new("↑/↓: Navigate | Enter: Select | Esc: Cancel")
+        .style(Style::default().fg(Color::Gray))
+        .alignment(ratatui::layout::Alignment::Center);
+    f.render_widget(help, chunks[2]);
+}
+
+fn draw_model_select(f: &mut Frame, app: &App) {
+    let area = centered_rect(70, 80, f.area());
+    
+    f.render_widget(Clear, area);
+    
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .margin(1)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(10),
+            Constraint::Length(3),
+        ])
+        .split(area);
+    
+    let title = Paragraph::new(format!("Select Model ({})", app.provider))
+        .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))
+        .alignment(ratatui::layout::Alignment::Center);
+    f.render_widget(title, chunks[0]);
+    
+    if app.available_models.is_empty() {
+        let msg = Paragraph::new("No models available.\n\nUse /provider models to fetch from API.")
+            .style(Style::default().fg(Color::Yellow))
+            .alignment(ratatui::layout::Alignment::Center);
+        f.render_widget(msg, chunks[1]);
+    } else {
+        let items: Vec<ListItem> = app
+            .available_models
+            .iter()
+            .enumerate()
+            .map(|(i, model)| {
+                let is_selected = i == app.selected_model;
+                let is_active = model == &app.model;
+                
+                let style = if is_selected {
+                    Style::default().bg(Color::DarkGray).add_modifier(Modifier::BOLD)
+                } else if is_active {
+                    Style::default().fg(Color::Green)
+                } else {
+                    Style::default()
+                };
+                
+                let prefix = if is_active { "● " } else { "  " };
+                
+                ListItem::new(Line::from(vec![
+                    Span::raw(prefix),
+                    Span::styled(model.clone(), style),
+                ]))
+            })
+            .collect();
+        
+        let list = List::new(items)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Cyan)),
+            )
+            .highlight_style(Style::default().bg(Color::Blue));
+        
+        f.render_widget(list, chunks[1]);
+    }
+    
+    let help = Paragraph::new("↑/↓: Navigate | Enter: Select | Esc: Cancel")
+        .style(Style::default().fg(Color::Gray))
+        .alignment(ratatui::layout::Alignment::Center);
+    f.render_widget(help, chunks[2]);
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup_layout[1])[1]
 }
 
 fn draw_header(f: &mut Frame, app: &App, area: Rect) {

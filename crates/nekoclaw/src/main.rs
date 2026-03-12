@@ -14,16 +14,19 @@ use tracing::{error, info};
 use nekoclaw_auth::AuthManager;
 use nekoclaw_context::ContextManager;
 use nekoclaw_gateway::{Gateway, GatewayConfig};
+use nekoclaw_llm::{LlmClient, LlmProvider, ProviderConfig};
+use nekoclaw_tools::{ToolExecutor, ToolRegistry};
 
 mod cli;
 mod config;
 mod tui;
 
-use cli::{Cli, Commands};
+use cli::{Cli, Commands, ConfigCommands, ProviderCommands};
 use config::Config;
-use tui::{App, Command as TuiCommand, CommandParser, EventHandler, ui::draw};
+use tui::{App, AppMode, Command as TuiCommand, CommandParser, EventHandler, InputMode, SettingsTab, ui::draw};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const PID_FILE: &str = "nekoclaw.pid";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -33,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&config_dir)?;
     
     let config_path = Config::config_path();
-    let config = Config::load(&config_path).unwrap_or_default();
+    let mut config = Config::load(&config_path).unwrap_or_default();
     
     if !config_path.exists() {
         config.save(&config_path)?;
@@ -48,14 +51,27 @@ async fn main() -> anyhow::Result<()> {
         .init();
     
     match args.command {
-        Some(Commands::Start { port, host, no_tui }) => {
-            run_gateway(config, host, port, !no_tui).await?;
+        Some(Commands::Start { port, host, no_tui, daemon }) => {
+            if daemon {
+                run_daemon(config, host, port).await?;
+            } else {
+                run_gateway(config, host, port, !no_tui).await?;
+            }
+        }
+        Some(Commands::Stop) => {
+            stop_daemon().await?;
+        }
+        Some(Commands::Status) => {
+            check_status().await?;
         }
         Some(Commands::Auth { command }) => {
             run_auth_command(config, command).await?;
         }
         Some(Commands::Config { command }) => {
-            run_config_command(config, command)?;
+            run_config_command(&mut config, command).await?;
+        }
+        Some(Commands::Provider { command }) => {
+            run_provider_command(&mut config, command).await?;
         }
         Some(Commands::Session { command }) => {
             run_session_command(config, command).await?;
@@ -71,6 +87,87 @@ async fn main() -> anyhow::Result<()> {
             let port = config.gateway.port;
             run_gateway(config, host, port, true).await?;
         }
+    }
+    
+    Ok(())
+}
+
+async fn run_daemon(
+    config: Config,
+    host: String,
+    port: u16,
+) -> anyhow::Result<()> {
+    let pid_file = Config::config_dir().join(PID_FILE);
+    
+    if pid_file.exists() {
+        let pid = std::fs::read_to_string(&pid_file)?;
+        println!("Daemon already running (PID: {})", pid.trim());
+        return Ok(());
+    }
+    
+    println!("Starting NekoCLAW daemon...");
+    
+    let gateway_config = GatewayConfig {
+        host: host.clone(),
+        port,
+        ..Default::default()
+    };
+    
+    let gateway = Gateway::new(gateway_config.clone());
+    
+    let pid = std::process::id();
+    std::fs::write(&pid_file, pid.to_string())?;
+    
+    println!("Daemon started on {}:{}", host, port);
+    println!("PID: {}", pid);
+    println!("Use 'nekoclaw stop' to stop the daemon");
+    
+    let result = gateway.run().await;
+    
+    let _ = std::fs::remove_file(&pid_file);
+    
+    result.map_err(|e| anyhow::anyhow!("Gateway error: {}", e))
+}
+
+async fn stop_daemon() -> anyhow::Result<()> {
+    let pid_file = Config::config_dir().join(PID_FILE);
+    
+    if !pid_file.exists() {
+        println!("No daemon is running");
+        return Ok(());
+    }
+    
+    let pid_str = std::fs::read_to_string(&pid_file)?;
+    let pid: i32 = pid_str.trim().parse()?;
+    
+    #[cfg(unix)]
+    {
+        use nix::sys::signal::{self, Signal};
+        use nix::unistd::Pid;
+        
+        signal::kill(Pid::from_raw(pid), Signal::SIGTERM)
+            .map_err(|e| anyhow::anyhow!("Failed to stop daemon: {}", e))?;
+    }
+    
+    #[cfg(not(unix))]
+    {
+        println!("Please manually terminate process {}", pid);
+    }
+    
+    std::fs::remove_file(&pid_file)?;
+    println!("Daemon stopped");
+    
+    Ok(())
+}
+
+async fn check_status() -> anyhow::Result<()> {
+    let pid_file = Config::config_dir().join(PID_FILE);
+    
+    if pid_file.exists() {
+        let pid = std::fs::read_to_string(&pid_file)?;
+        println!("NekoCLAW daemon is running (PID: {})", pid.trim());
+    } else {
+        println!("NekoCLAW daemon is not running");
     }
     
     Ok(())
@@ -92,6 +189,10 @@ async fn run_gateway(
     let gateway = Gateway::new(gateway_config.clone());
     
     let gateway_url = format!("ws://{}:{}", host, port);
+    let provider = config.llm.default_provider.clone();
+    let model = config.llm.get_active_provider()
+        .and_then(|p| p.default_model.clone())
+        .unwrap_or_else(|| "gpt-4o".to_string());
     
     if with_tui {
         enable_raw_mode()?;
@@ -107,7 +208,8 @@ async fn run_gateway(
         let mut app = App::new(
             VERSION.to_string(),
             gateway_url.clone(),
-            config.agent.model.clone(),
+            model,
+            provider,
         );
         
         let (_tx, _rx) = mpsc::unbounded_channel::<()>();
@@ -126,49 +228,7 @@ async fn run_gateway(
                 Some(event) = events.next() => {
                     match event {
                         tui::Event::Key(key) => {
-                            match app.input_mode {
-                                tui::InputMode::Normal => {
-                                    match key.code {
-                                        KeyCode::Char('i') => {
-                                            app.input_mode = tui::InputMode::Editing;
-                                        }
-                                        KeyCode::Char('q') => {
-                                            break;
-                                        }
-                                        KeyCode::Char('h') => {
-                                            app.add_message(CommandParser::help_text());
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                tui::InputMode::Editing => {
-                                    match key.code {
-                                        KeyCode::Enter => {
-                                            let input = app.input.clone();
-                                            app.input.clear();
-                                            
-                                            let cmd = CommandParser::parse(&input);
-                                            handle_tui_command(&mut app, &auth_manager, cmd).await;
-                                            
-                                            app.input_mode = tui::InputMode::Normal;
-                                        }
-                                        KeyCode::Char(c) => {
-                                            if key.modifiers == KeyModifiers::CONTROL && c == 'c' {
-                                                app.input_mode = tui::InputMode::Normal;
-                                            } else {
-                                                app.input.push(c);
-                                            }
-                                        }
-                                        KeyCode::Backspace => {
-                                            app.input.pop();
-                                        }
-                                        KeyCode::Esc => {
-                                            app.input_mode = tui::InputMode::Normal;
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
+                            handle_key_event(&mut app, &auth_manager, key).await;
                         }
                         tui::Event::Tick => {
                             app.tick();
@@ -192,6 +252,164 @@ async fn run_gateway(
     }
     
     Ok(())
+}
+
+async fn handle_key_event(
+    app: &mut App,
+    auth_manager: &Arc<AuthManager>,
+    key: crossterm::event::KeyEvent,
+) {
+    match app.mode {
+        AppMode::Main => handle_main_mode_key(app, auth_manager, key).await,
+        AppMode::Settings => handle_settings_mode_key(app, key).await,
+        AppMode::ProviderSelect => handle_provider_select_key(app, key).await,
+        AppMode::ModelSelect => handle_model_select_key(app, key).await,
+    }
+}
+
+async fn handle_main_mode_key(
+    app: &mut App,
+    auth_manager: &Arc<AuthManager>,
+    key: crossterm::event::KeyEvent,
+) {
+    match app.input_mode {
+        InputMode::Normal => {
+            match key.code {
+                KeyCode::Char('i') => {
+                    app.input_mode = InputMode::Editing;
+                }
+                KeyCode::Char('q') => {
+                    app.running = false;
+                }
+                KeyCode::Char('h') => {
+                    app.add_message(CommandParser::help_text());
+                }
+                _ => {}
+            }
+        }
+        InputMode::Editing => {
+            match key.code {
+                KeyCode::Enter => {
+                    let input = app.input.clone();
+                    app.input.clear();
+                    
+                    let cmd = CommandParser::parse(&input);
+                    handle_tui_command(app, auth_manager, cmd).await;
+                    
+                    app.input_mode = InputMode::Normal;
+                }
+                KeyCode::Char(c) => {
+                    if key.modifiers == KeyModifiers::CONTROL && c == 'c' {
+                        app.input_mode = InputMode::Normal;
+                    } else {
+                        app.input.push(c);
+                    }
+                }
+                KeyCode::Backspace => {
+                    app.input.pop();
+                }
+                KeyCode::Esc => {
+                    app.input_mode = InputMode::Normal;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+async fn handle_settings_mode_key(app: &mut App, key: crossterm::event::KeyEvent) {
+    match key.code {
+        KeyCode::Esc => {
+            app.exit_special_mode();
+        }
+        KeyCode::Tab | KeyCode::Right => {
+            app.next_settings_tab();
+        }
+        KeyCode::BackTab | KeyCode::Left => {
+            app.prev_settings_tab();
+        }
+        KeyCode::Down => {
+            match app.settings_tab {
+                SettingsTab::Providers => {
+                    if app.settings_selected < app.providers.len().saturating_sub(1) {
+                        app.settings_selected += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        KeyCode::Up => {
+            if app.settings_selected > 0 {
+                app.settings_selected -= 1;
+            }
+        }
+        KeyCode::Enter => {
+            match app.settings_tab {
+                SettingsTab::Providers => {
+                    if let Some((provider, _)) = app.providers.get(app.settings_selected) {
+                        let provider_name = provider.as_str().to_string();
+                        app.provider = provider_name.clone();
+                        app.add_log(tui::LogLevel::Info, format!("Switched to provider: {}", provider_name));
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn handle_provider_select_key(app: &mut App, key: crossterm::event::KeyEvent) {
+    match key.code {
+        KeyCode::Esc => {
+            app.exit_special_mode();
+        }
+        KeyCode::Down => {
+            if app.selected_provider < app.providers.len().saturating_sub(1) {
+                app.selected_provider += 1;
+            }
+        }
+        KeyCode::Up => {
+            if app.selected_provider > 0 {
+                app.selected_provider -= 1;
+            }
+        }
+        KeyCode::Enter => {
+            if let Some((provider, _)) = app.providers.get(app.selected_provider) {
+                let provider_name = provider.as_str().to_string();
+                app.provider = provider_name.clone();
+                app.add_log(tui::LogLevel::Info, format!("Switched to provider: {}", provider_name));
+                app.exit_special_mode();
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn handle_model_select_key(app: &mut App, key: crossterm::event::KeyEvent) {
+    match key.code {
+        KeyCode::Esc => {
+            app.exit_special_mode();
+        }
+        KeyCode::Down => {
+            if app.selected_model < app.available_models.len().saturating_sub(1) {
+                app.selected_model += 1;
+            }
+        }
+        KeyCode::Up => {
+            if app.selected_model > 0 {
+                app.selected_model -= 1;
+            }
+        }
+        KeyCode::Enter => {
+            if let Some(model) = app.available_models.get(app.selected_model) {
+                app.model = model.clone();
+                app.add_log(tui::LogLevel::Info, format!("Switched to model: {}", model));
+                app.exit_special_mode();
+            }
+        }
+        _ => {}
+    }
 }
 
 async fn handle_tui_command(
@@ -288,18 +506,87 @@ async fn handle_tui_command(
         }
         TuiCommand::Provider { provider_name } => {
             if let Some(name) = provider_name {
-                app.add_log(tui::LogLevel::Info, format!(
-                    "To switch provider to '{}', set the appropriate API key environment variable and restart.",
-                    name
-                ));
-                app.add_log(tui::LogLevel::Info, format!(
-                    "Example: export OPENAI_API_KEY=your_key (for openai) or export ANTHROPIC_API_KEY=your_key (for anthropic)"
-                ));
+                app.provider = name.clone();
+                app.add_log(tui::LogLevel::Info, format!("Switched to provider: {}", name));
             } else {
-                app.add_log(tui::LogLevel::Info, "Current provider: openai (default)".to_string());
-                app.add_log(tui::LogLevel::Info, "Available: openai, anthropic, or custom".to_string());
-                app.add_log(tui::LogLevel::Info, "Use /provider <name> for instructions".to_string());
+                app.enter_provider_select();
             }
+        }
+        TuiCommand::ProviderList => {
+            app.add_log(tui::LogLevel::Info, "Available providers:".to_string());
+            let providers: Vec<_> = app.providers.iter().map(|(p, c)| (p.as_str().to_string(), *c)).collect();
+            let current_provider = app.provider.clone();
+            for (provider_name, configured) in providers {
+                let status = if provider_name == current_provider {
+                    "● active"
+                } else if configured {
+                    "○ configured"
+                } else {
+                    "✗ not configured"
+                };
+                app.add_log(tui::LogLevel::Info, format!("  {} - {}", provider_name, status));
+            }
+        }
+        TuiCommand::ProviderSwitch { name } => {
+            if app.providers.iter().any(|(p, _)| p.as_str() == name) {
+                app.provider = name.clone();
+                app.add_log(tui::LogLevel::Info, format!("Switched to provider: {}", name));
+            } else {
+                app.add_log(tui::LogLevel::Error, format!("Unknown provider: {}", name));
+            }
+        }
+        TuiCommand::ProviderModels => {
+            let provider = LlmProvider::from_str(&app.provider);
+            if !provider.supports_models_endpoint() {
+                app.add_log(tui::LogLevel::Warn, format!("Provider '{}' does not support model listing via API", app.provider));
+                return;
+            }
+            
+            let config = ProviderConfig::for_provider(provider);
+            match LlmClient::new(config) {
+                Ok(client) => {
+                    app.add_log(tui::LogLevel::Info, "Fetching models...".to_string());
+                    match client.list_models().await {
+                        Ok(models) => {
+                            app.available_models = models.clone();
+                            app.add_log(tui::LogLevel::Info, format!("Found {} models", models.len()));
+                            for model in models.iter().take(10) {
+                                app.add_log(tui::LogLevel::Info, format!("  - {}", model));
+                            }
+                            if models.len() > 10 {
+                                app.add_log(tui::LogLevel::Info, format!("  ... and {} more", models.len() - 10));
+                            }
+                        }
+                        Err(e) => {
+                            app.add_log(tui::LogLevel::Error, format!("Failed to fetch models: {}", e));
+                        }
+                    }
+                }
+                Err(e) => {
+                    app.add_log(tui::LogLevel::Error, format!("Failed to create client: {}", e));
+                }
+            }
+        }
+        TuiCommand::Settings => {
+            app.enter_settings();
+        }
+        TuiCommand::ModelList => {
+            if app.available_models.is_empty() {
+                app.add_log(tui::LogLevel::Info, "No models loaded. Use /provider models to fetch.".to_string());
+            } else {
+                let model_count = app.available_models.len();
+                let models: Vec<_> = app.available_models.clone();
+                let current_model = app.model.clone();
+                app.add_log(tui::LogLevel::Info, format!("Available models ({}):", model_count));
+                for model in models {
+                    let prefix = if model == current_model { "● " } else { "  " };
+                    app.add_log(tui::LogLevel::Info, format!("{}{}", prefix, model));
+                }
+            }
+        }
+        TuiCommand::Model { model_name } => {
+            app.model = model_name.clone();
+            app.add_log(tui::LogLevel::Info, format!("Switched to model: {}", model_name));
         }
         TuiCommand::Help => {
             app.add_message(CommandParser::help_text());
@@ -309,8 +596,10 @@ async fn handle_tui_command(
         }
         TuiCommand::Status => {
             app.add_log(tui::LogLevel::Info, format!(
-                "Status: {} | Sessions: {} | Pending: {}",
+                "Status: {} | Provider: {} | Model: {} | Sessions: {} | Pending: {}",
                 if app.is_locked { "LOCKED" } else { "UNLOCKED" },
+                app.provider,
+                app.model,
                 app.sessions.len(),
                 app.pending_requests.len()
             ));
@@ -318,8 +607,187 @@ async fn handle_tui_command(
         TuiCommand::Unknown(cmd) => {
             app.add_log(tui::LogLevel::Warn, format!("Unknown command: {}", cmd));
         }
-        _ => {
-            app.add_log(tui::LogLevel::Info, format!("Command not yet implemented: {:?}", cmd));
+        TuiCommand::Read { path } => {
+            let tool_executor = ToolExecutor::default();
+            match tool_executor.execute("read", serde_json::json!({ "path": path })).await {
+                Ok(result) => {
+                    let output = result.output.as_str().unwrap_or("");
+                    let lines: Vec<&str> = output.lines().take(50).collect();
+                    for line in lines {
+                        app.add_log(tui::LogLevel::Info, line.to_string());
+                    }
+                    if output.lines().count() > 50 {
+                        app.add_log(tui::LogLevel::Info, format!("... and {} more lines", output.lines().count() - 50));
+                    }
+                }
+                Err(e) => {
+                    app.add_log(tui::LogLevel::Error, format!("Read failed: {}", e));
+                }
+            }
+        }
+        TuiCommand::Write { path, content } => {
+            let tool_executor = ToolExecutor::default();
+            let content = content.unwrap_or_default();
+            match tool_executor.execute("write", serde_json::json!({ "path": path, "content": content })).await {
+                Ok(_) => {
+                    app.add_log(tui::LogLevel::Info, format!("Written to {}", path));
+                }
+                Err(e) => {
+                    app.add_log(tui::LogLevel::Error, format!("Write failed: {}", e));
+                }
+            }
+        }
+        TuiCommand::Edit { path } => {
+            app.add_log(tui::LogLevel::Info, format!("Edit mode for {} - use /read first, then /write to save", path));
+        }
+        TuiCommand::Ls { path } => {
+            let tool_executor = ToolExecutor::default();
+            let path = path.unwrap_or_else(|| ".".to_string());
+            match tool_executor.execute("ls", serde_json::json!({ "path": path })).await {
+                Ok(result) => {
+                    let output = result.output.as_str().unwrap_or("");
+                    for line in output.lines() {
+                        app.add_log(tui::LogLevel::Info, line.to_string());
+                    }
+                }
+                Err(e) => {
+                    app.add_log(tui::LogLevel::Error, format!("Ls failed: {}", e));
+                }
+            }
+        }
+        TuiCommand::Glob { pattern } => {
+            let tool_executor = ToolExecutor::default();
+            match tool_executor.execute("glob", serde_json::json!({ "pattern": pattern })).await {
+                Ok(result) => {
+                    let output = result.output.as_str().unwrap_or("");
+                    if output.is_empty() {
+                        app.add_log(tui::LogLevel::Info, "No matches found".to_string());
+                    } else {
+                        for line in output.lines() {
+                            app.add_log(tui::LogLevel::Info, line.to_string());
+                        }
+                    }
+                }
+                Err(e) => {
+                    app.add_log(tui::LogLevel::Error, format!("Glob failed: {}", e));
+                }
+            }
+        }
+        TuiCommand::Grep { pattern, path } => {
+            let tool_executor = ToolExecutor::default();
+            let path = path.unwrap_or_else(|| ".".to_string());
+            match tool_executor.execute("grep", serde_json::json!({ "pattern": pattern, "path": path })).await {
+                Ok(result) => {
+                    let output = result.output.as_str().unwrap_or("");
+                    if output.is_empty() {
+                        app.add_log(tui::LogLevel::Info, "No matches found".to_string());
+                    } else {
+                        for line in output.lines().take(50) {
+                            app.add_log(tui::LogLevel::Info, line.to_string());
+                        }
+                    }
+                }
+                Err(e) => {
+                    app.add_log(tui::LogLevel::Error, format!("Grep failed: {}", e));
+                }
+            }
+        }
+        TuiCommand::Exec { command } => {
+            let tool_executor = ToolExecutor::default();
+            match tool_executor.execute("exec", serde_json::json!({ "command": command })).await {
+                Ok(result) => {
+                    let output = result.output.as_str().unwrap_or("");
+                    for line in output.lines().take(100) {
+                        app.add_log(tui::LogLevel::Info, line.to_string());
+                    }
+                }
+                Err(e) => {
+                    app.add_log(tui::LogLevel::Error, format!("Exec failed: {}", e));
+                }
+            }
+        }
+        TuiCommand::WebSearch { query } => {
+            let tool_executor = ToolExecutor::default();
+            match tool_executor.execute("web_search", serde_json::json!({ "query": query })).await {
+                Ok(result) => {
+                    let output = result.output.as_str().unwrap_or("");
+                    for line in output.lines().take(20) {
+                        app.add_log(tui::LogLevel::Info, line.to_string());
+                    }
+                }
+                Err(e) => {
+                    app.add_log(tui::LogLevel::Error, format!("WebSearch failed: {}", e));
+                }
+            }
+        }
+        TuiCommand::WebFetch { url } => {
+            let tool_executor = ToolExecutor::default();
+            match tool_executor.execute("web_fetch", serde_json::json!({ "url": url })).await {
+                Ok(result) => {
+                    let output = result.output.as_str().unwrap_or("");
+                    for line in output.lines().take(50) {
+                        app.add_log(tui::LogLevel::Info, line.to_string());
+                    }
+                }
+                Err(e) => {
+                    app.add_log(tui::LogLevel::Error, format!("WebFetch failed: {}", e));
+                }
+            }
+        }
+        TuiCommand::Chat { content } => {
+            app.add_chat_message(tui::ChatRole::User, content.clone());
+            app.add_log(tui::LogLevel::Info, format!("You: {}", content));
+            app.add_chat_message(tui::ChatRole::System, "Chat requires WebSocket connection to Gateway. Use /unlock first, then connect via Web UI.".to_string());
+        }
+        TuiCommand::SessionNew { name } => {
+            let session_name = name.unwrap_or_else(|| format!("session_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S")));
+            app.sessions.push(tui::SessionInfo {
+                id: session_name.clone(),
+                name: session_name.clone(),
+                status: tui::SessionStatus::Active,
+                model: app.model.clone(),
+                message_count: 0,
+                token_count: 0,
+            });
+            app.active_session = Some(session_name.clone());
+            app.add_log(tui::LogLevel::Info, format!("Created session: {}", session_name));
+        }
+        TuiCommand::SessionSwitch { name } => {
+            if app.sessions.iter().any(|s| s.name == name) {
+                app.active_session = Some(name.clone());
+                app.add_log(tui::LogLevel::Info, format!("Switched to session: {}", name));
+            } else {
+                app.add_log(tui::LogLevel::Error, format!("Session not found: {}", name));
+            }
+        }
+        TuiCommand::SessionList => {
+            app.add_log(tui::LogLevel::Info, "Sessions:".to_string());
+            let active_session = app.active_session.clone();
+            let sessions: Vec<_> = app.sessions.iter().map(|s| s.name.clone()).collect();
+            for name in sessions {
+                let session = app.sessions.iter().find(|s| s.name == name).unwrap();
+                let status = match session.status {
+                    tui::SessionStatus::Active => "active",
+                    tui::SessionStatus::Idle => "idle",
+                    tui::SessionStatus::Error => "error",
+                };
+                let marker = if active_session.as_deref() == Some(&name) { "●" } else { "○" };
+                app.add_log(tui::LogLevel::Info, format!("  {} {} ({})", marker, name, status));
+            }
+        }
+        TuiCommand::Logs { level } => {
+            app.log_filter = level.and_then(|l| match l.to_lowercase().as_str() {
+                "debug" => Some(tui::LogLevel::Debug),
+                "info" => Some(tui::LogLevel::Info),
+                "warn" | "warning" => Some(tui::LogLevel::Warn),
+                "error" => Some(tui::LogLevel::Error),
+                _ => None,
+            });
+            if let Some(ref l) = app.log_filter {
+                app.add_log(tui::LogLevel::Info, format!("Log filter set to: {:?}", l));
+            } else {
+                app.add_log(tui::LogLevel::Info, "Log filter cleared".to_string());
+            }
         }
     }
 }
@@ -375,22 +843,133 @@ async fn run_auth_command(_config: Config, command: cli::AuthCommands) -> anyhow
     Ok(())
 }
 
-fn run_config_command(config: Config, command: cli::ConfigCommands) -> anyhow::Result<()> {
+async fn run_config_command(config: &mut Config, command: ConfigCommands) -> anyhow::Result<()> {
     match command {
-        cli::ConfigCommands::Show => {
+        ConfigCommands::Show => {
             println!("{}", toml::to_string_pretty(&config)?);
         }
-        cli::ConfigCommands::Edit => {
+        ConfigCommands::Edit => {
             let config_path = Config::config_path();
             let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vim".to_string());
             std::process::Command::new(editor)
                 .arg(&config_path)
                 .status()?;
         }
-        cli::ConfigCommands::Init => {
+        ConfigCommands::Init => {
             let config_path = Config::config_path();
             config.save(&config_path)?;
             println!("Created config at {:?}", config_path);
+        }
+        ConfigCommands::Set { key, value } => {
+            match key.as_str() {
+                "provider" => {
+                    if config.llm.set_active_provider(&value) {
+                        config.save(&Config::config_path())?;
+                        println!("Set default provider to: {}", value);
+                    } else {
+                        println!("Provider '{}' not found in config", value);
+                    }
+                }
+                "model" => {
+                    if let Some(provider) = config.llm.get_active_provider() {
+                        let mut provider = provider.clone();
+                        provider.default_model = Some(value.clone());
+                        config.llm.add_or_update_provider(provider);
+                        config.save(&Config::config_path())?;
+                        println!("Set default model to: {}", value);
+                    }
+                }
+                _ => {
+                    println!("Unknown config key: {}", key);
+                }
+            }
+        }
+        ConfigCommands::Get { key } => {
+            match key.as_str() {
+                "provider" => {
+                    println!("Default provider: {}", config.llm.default_provider);
+                }
+                "model" => {
+                    let model = config.llm.get_active_provider()
+                        .and_then(|p| p.default_model.clone())
+                        .unwrap_or_else(|| "gpt-4o".to_string());
+                    println!("Default model: {}", model);
+                }
+                _ => {
+                    println!("Unknown config key: {}", key);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn run_provider_command(config: &mut Config, command: ProviderCommands) -> anyhow::Result<()> {
+    match command {
+        ProviderCommands::List => {
+            println!("Available providers:");
+            for provider in LlmProvider::all_providers() {
+                let is_active = provider.as_str() == config.llm.default_provider;
+                let is_configured = config.llm.is_provider_configured(provider.as_str());
+                let status = if is_active {
+                    "● active"
+                } else if is_configured {
+                    "○ configured"
+                } else {
+                    "✗ not configured"
+                };
+                println!("  {:12} {}", provider.as_str(), status);
+            }
+        }
+        ProviderCommands::Use { name } => {
+            if config.llm.set_active_provider(&name) {
+                config.save(&Config::config_path())?;
+                println!("Switched to provider: {}", name);
+            } else {
+                println!("Provider '{}' not found. Add it first with 'nekoclaw provider add'.", name);
+            }
+        }
+        ProviderCommands::Current => {
+            println!("Current provider: {}", config.llm.default_provider);
+            if let Some(provider) = config.llm.get_active_provider() {
+                println!("  Base URL: {}", provider.base_url.as_deref().unwrap_or("default"));
+                println!("  Default model: {}", provider.default_model.as_deref().unwrap_or("none"));
+                let is_configured = config.llm.is_provider_configured(&provider.name);
+                println!("  Configured: {}", if is_configured { "yes" } else { "no" });
+            }
+        }
+        ProviderCommands::Models { provider } => {
+            let provider_name = provider.as_deref().unwrap_or(&config.llm.default_provider);
+            let llm_provider = LlmProvider::from_str(provider_name);
+            
+            if !llm_provider.supports_models_endpoint() {
+                println!("Provider '{}' does not support model listing via API", provider_name);
+                return Ok(());
+            }
+            
+            let provider_config = config.llm.get_provider(provider_name)
+                .map(|p| p.to_llm_provider_config())
+                .unwrap_or_else(|| ProviderConfig::for_provider(llm_provider));
+            
+            let client = LlmClient::new(provider_config)?;
+            let models = client.list_models().await?;
+            
+            println!("Available models from {}:", provider_name);
+            for model in models {
+                println!("  - {}", model);
+            }
+        }
+        ProviderCommands::Add { name, base_url, api_key_env, default_model } => {
+            let provider_config = config::ProviderConfig {
+                name: name.clone(),
+                api_key: None,
+                api_key_env: api_key_env.or_else(|| LlmProvider::from_str(&name).default_api_key_env()),
+                base_url: base_url.or_else(|| LlmProvider::from_str(&name).default_base_url()),
+                default_model: default_model.or_else(|| LlmProvider::from_str(&name).default_model()),
+            };
+            config.llm.add_or_update_provider(provider_config);
+            config.save(&Config::config_path())?;
+            println!("Added/updated provider: {}", name);
         }
     }
     Ok(())
@@ -411,7 +990,9 @@ async fn run_session_command(config: Config, command: cli::SessionCommands) -> a
             let session_name = name.unwrap_or_else(|| format!("session_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S")));
             let session = nekoclaw_context::Session::new(
                 session_name.clone(),
-                model.unwrap_or(config.agent.model.clone()),
+                model.unwrap_or_else(|| config.llm.get_active_provider()
+                    .and_then(|p| p.default_model.clone())
+                    .unwrap_or_else(|| "gpt-4o".to_string())),
             );
             context.create_session(session).await?;
             println!("Created session: {}", session_name);
@@ -441,11 +1022,17 @@ fn run_doctor(config: &Config) -> anyhow::Result<()> {
     println!("  Host: {}", config.gateway.host);
     println!("  Port: {}", config.gateway.port);
     
-    println!("\n[LLM]");
-    if let Some(openai) = &config.llm.openai {
-        let has_key = std::env::var(&openai.api_key_env).is_ok();
-        println!("  OpenAI API Key: {}", if has_key { "✓ set" } else { "✗ not set" });
-        println!("  Base URL: {}", openai.base_url);
+    println!("\n[LLM Providers]");
+    println!("  Default provider: {}", config.llm.default_provider);
+    for provider in &config.llm.providers {
+        let is_active = provider.name == config.llm.default_provider;
+        let is_configured = config.llm.is_provider_configured(&provider.name);
+        let status = if is_active { "●" } else if is_configured { "○" } else { "✗" };
+        println!("  {} {} (model: {})", 
+            status, 
+            provider.name,
+            provider.default_model.as_deref().unwrap_or("none")
+        );
     }
     
     println!("\n[Tools]");

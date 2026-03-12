@@ -14,6 +14,9 @@ use crate::config::GatewayConfig;
 use crate::error::GatewayResult;
 use crate::protocol::{ClientMessage, ServerMessage, SessionInfo};
 
+use nekoclaw_llm::{LlmClient, LlmProvider, Message, ProviderConfig};
+use nekoclaw_tools::ToolExecutor;
+
 pub type ClientId = uuid::Uuid;
 
 pub struct Gateway {
@@ -21,6 +24,8 @@ pub struct Gateway {
     clients: Arc<RwLock<HashMap<ClientId, ClientInfo>>>,
     sessions: Arc<RwLock<HashMap<String, Session>>>,
     broadcast_tx: broadcast::Sender<BroadcastMessage>,
+    llm_client: Arc<RwLock<Option<LlmClient>>>,
+    tool_executor: Arc<ToolExecutor>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,11 +73,23 @@ impl Gateway {
             },
         );
         
+        let tool_executor = Arc::new(ToolExecutor::default());
+        
+        let llm_client = match LlmClient::new(ProviderConfig::for_provider(LlmProvider::OpenAI)) {
+            Ok(client) => Some(client),
+            Err(e) => {
+                tracing::warn!("Failed to create LLM client: {}", e);
+                None
+            }
+        };
+        
         Self {
             config,
             clients: Arc::new(RwLock::new(HashMap::new())),
             sessions: Arc::new(RwLock::new(sessions)),
             broadcast_tx,
+            llm_client: Arc::new(RwLock::new(llm_client)),
+            tool_executor,
         }
     }
     
@@ -294,19 +311,111 @@ impl Gateway {
     
     async fn handle_chat(
         &self,
-        _client_id: ClientId,
+        client_id: ClientId,
         session_id: Option<String>,
         content: String,
     ) -> GatewayResult<String> {
-        let session = session_id.unwrap_or_else(|| "main".to_string());
+        let session_name = session_id.unwrap_or_else(|| "main".to_string());
         
-        let response = ServerMessage::ChatResponse {
-            session_id: session,
-            content: format!("Echo: {}", content),
-            done: true,
+        let llm_client = self.llm_client.read().await;
+        
+        let client = {
+            let clients = self.clients.read().await;
+            clients.get(&client_id).cloned()
         };
         
-        Ok(response.to_json()?)
+        if let Some(ref client) = client {
+            if !client.authenticated {
+                return Ok(ServerMessage::error("UNAUTHORIZED", "Please authenticate first").to_json()?);
+            }
+        }
+        
+        if let Some(ref llm) = *llm_client {
+            let system_prompt = r#"You are an AI coding assistant. You have access to the following tools:
+- read: Read file contents
+- write: Write content to a file
+- edit: Edit a file
+- ls: List directory contents
+- glob: Find files matching a pattern
+- grep: Search for patterns in files
+- exec: Execute shell commands
+- web_search: Search the web
+- web_fetch: Fetch web page content
+
+Use these tools to help the user with their tasks. When you need to use a tool, respond with a JSON object in the following format:
+{"tool": "tool_name", "arguments": {"arg1": "value1", "arg2": "value2"}}
+
+When you have completed the task, respond with your final answer."#;
+
+            let messages = vec![
+                Message::system(system_prompt),
+                Message::user(&content),
+            ];
+            
+            match llm.chat(messages, None).await {
+                Ok(response) => {
+                    let response_text = response.choices.first()
+                        .map(|c| match &c.message.content {
+                            nekoclaw_llm::MessageContent::Text(s) => s.clone(),
+                            _ => String::new(),
+                        })
+                        .unwrap_or_default();
+                    
+                    if let Ok(tool_call) = serde_json::from_str::<serde_json::Value>(&response_text) {
+                        if let Some(tool_name) = tool_call.get("tool").and_then(|v| v.as_str()) {
+                            let args = tool_call.get("arguments").cloned().unwrap_or_default();
+                            
+                            let tool_result = self.tool_executor.execute(tool_name, args).await;
+                            
+                            let result_text = match tool_result {
+                                Ok(result) => {
+                                    result.output.to_string()
+                                }
+                                Err(e) => {
+                                    format!("Error: {}", e)
+                                }
+                            };
+                            
+                            let follow_up_messages = vec![
+                                Message::system(system_prompt),
+                                Message::user(&content),
+                                Message::assistant(response_text.as_str()),
+                                Message::user(&format!("Tool result: {}", result_text)),
+                            ];
+                            
+                            if let Ok(final_response) = llm.chat(follow_up_messages, None).await {
+                                let final_text = final_response.choices.first()
+                                    .map(|c| match &c.message.content {
+                                        nekoclaw_llm::MessageContent::Text(s) => s.clone(),
+                                        _ => String::new(),
+                                    })
+                                    .unwrap_or_default();
+                                return Ok(ServerMessage::ChatResponse {
+                                    session_id: session_name,
+                                    content: final_text,
+                                    done: true,
+                                }.to_json()?);
+                            }
+                        }
+                    }
+                    
+                    Ok(ServerMessage::ChatResponse {
+                        session_id: session_name,
+                        content: response_text,
+                        done: true,
+                    }.to_json()?)
+                }
+                Err(e) => {
+                    Ok(ServerMessage::error("LLM_ERROR", format!("Failed to get LLM response: {}", e)).to_json()?)
+                }
+            }
+        } else {
+            Ok(ServerMessage::ChatResponse {
+                session_id: session_name,
+                content: format!("Echo: {} (LLM not configured)", content),
+                done: true,
+            }.to_json()?)
+        }
     }
     
     async fn handle_tool_call(
@@ -400,6 +509,8 @@ impl Clone for Gateway {
             clients: self.clients.clone(),
             sessions: self.sessions.clone(),
             broadcast_tx: self.broadcast_tx.clone(),
+            llm_client: self.llm_client.clone(),
+            tool_executor: self.tool_executor.clone(),
         }
     }
 }

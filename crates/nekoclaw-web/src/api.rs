@@ -5,11 +5,15 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+use nekoclaw_auth::AuthManager;
 
 #[derive(Debug, Clone)]
 pub struct ApiState {
     pub version: String,
     pub gateway_url: String,
+    pub auth_manager: Arc<AuthManager>,
 }
 
 #[derive(Debug, Serialize)]
@@ -69,13 +73,60 @@ pub struct AuthResponse {
 }
 
 pub async fn auth(
-    State(_state): State<ApiState>,
-    Json(_req): Json<AuthRequest>,
+    State(state): State<ApiState>,
+    Json(req): Json<AuthRequest>,
 ) -> impl IntoResponse {
-    Json(AuthResponse {
-        success: false,
-        token: None,
-        expires_at: None,
-        error: Some("Please authorize via CLI first".to_string()),
-    })
+    match state.auth_manager.validate_code(&req.code) {
+        Ok(code) => {
+            if code.is_valid() {
+                let device_type = match req.device_type.as_str() {
+                    "cli" => nekoclaw_auth::DeviceType::Cli,
+                    "mobile" => nekoclaw_auth::DeviceType::Mobile,
+                    _ => nekoclaw_auth::DeviceType::Web,
+                };
+                
+                let token_info = state.auth_manager.use_code(
+                    &req.code,
+                    req.device_name,
+                    device_type,
+                    "unknown".to_string(),
+                    None,
+                );
+                
+                match token_info {
+                    Ok(info) => {
+                        Json(AuthResponse {
+                            success: true,
+                            token: Some(info.token),
+                            expires_at: Some(info.expires_at.to_rfc3339()),
+                            error: None,
+                        })
+                    }
+                    Err(e) => {
+                        Json(AuthResponse {
+                            success: false,
+                            token: None,
+                            expires_at: None,
+                            error: Some(format!("Failed to use code: {}", e)),
+                        })
+                    }
+                }
+            } else {
+                Json(AuthResponse {
+                    success: false,
+                    token: None,
+                    expires_at: None,
+                    error: Some("Code has expired".to_string()),
+                })
+            }
+        }
+        Err(_) => {
+            Json(AuthResponse {
+                success: false,
+                token: None,
+                expires_at: None,
+                error: Some("Invalid authorization code".to_string()),
+            })
+        }
+    }
 }

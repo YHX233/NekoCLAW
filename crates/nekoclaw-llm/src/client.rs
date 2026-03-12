@@ -174,9 +174,29 @@ impl LlmClient {
     }
     
     pub async fn list_models(&self) -> LlmResult<Vec<String>> {
+        // 检查是否是 iFlow 或类似的中转服务
+        let base_url = self.config.get_base_url();
+        let is_iflow = base_url.contains("iflow");
+        
+        // iFlow 和其他一些中转服务可能不支持 /models 端点
+        // 对于这些服务，返回预定义的模型列表
+        if is_iflow {
+            return Ok(vec![
+                "gpt-4o".to_string(),
+                "gpt-4o-mini".to_string(),
+                "gpt-4-turbo".to_string(),
+                "gpt-4".to_string(),
+                "gpt-3.5-turbo".to_string(),
+                "claude-3-5-sonnet-20241022".to_string(),
+                "claude-3-5-sonnet".to_string(),
+                "claude-3-opus".to_string(),
+                "claude-3-haiku".to_string(),
+            ]);
+        }
+        
         let response = self
             .http
-            .get(format!("{}/models", self.config.get_base_url()))
+            .get(format!("{}/models", base_url))
             .bearer_auth(self.config.get_api_key().unwrap_or_default())
             .send()
             .await?;

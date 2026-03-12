@@ -27,7 +27,14 @@ pub enum Commands {
         
         #[arg(long)]
         no_tui: bool,
+        
+        #[arg(short, long)]
+        daemon: bool,
     },
+    
+    Stop,
+    
+    Status,
     
     Auth {
         #[command(subcommand)]
@@ -37,6 +44,11 @@ pub enum Commands {
     Config {
         #[command(subcommand)]
         command: ConfigCommands,
+    },
+    
+    Provider {
+        #[command(subcommand)]
+        command: ProviderCommands,
     },
     
     Session {
@@ -76,6 +88,44 @@ pub enum ConfigCommands {
     Edit,
     
     Init,
+    
+    Set {
+        key: String,
+        value: String,
+    },
+    
+    Get {
+        key: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProviderCommands {
+    List,
+    
+    Use {
+        name: String,
+    },
+    
+    Current,
+    
+    Models {
+        #[arg(short, long)]
+        provider: Option<String>,
+    },
+    
+    Add {
+        name: String,
+        
+        #[arg(short, long)]
+        base_url: Option<String>,
+        
+        #[arg(short, long)]
+        api_key_env: Option<String>,
+        
+        #[arg(short, long)]
+        default_model: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

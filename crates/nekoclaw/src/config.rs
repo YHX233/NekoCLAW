@@ -81,45 +81,124 @@ impl Default for GatewayConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmConfig {
-    #[serde(default)]
-    pub openai: Option<OpenAiConfig>,
+    #[serde(default = "default_provider")]
+    pub default_provider: String,
     
     #[serde(default)]
-    pub providers: Vec<ProviderEntry>,
+    pub providers: Vec<ProviderConfig>,
+}
+
+fn default_provider() -> String {
+    "openai".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OpenAiConfig {
-    #[serde(default = "default_openai_key_env")]
-    pub api_key_env: String,
-    
-    #[serde(default = "default_openai_base_url")]
-    pub base_url: String,
-}
-
-fn default_openai_key_env() -> String {
-    "OPENAI_API_KEY".to_string()
-}
-
-fn default_openai_base_url() -> String {
-    "https://api.openai.com/v1".to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProviderEntry {
+pub struct ProviderConfig {
     pub name: String,
-    pub base_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+}
+
+impl ProviderConfig {
+    pub fn to_llm_provider_config(&self) -> nekoclaw_llm::ProviderConfig {
+        nekoclaw_llm::ProviderConfig {
+            provider: self.name.clone(),
+            api_key_env: self.api_key_env.clone(),
+            api_key: self.api_key.clone(),
+            base_url: self.base_url.clone(),
+            default_model: self.default_model.clone(),
+            organization: None,
+        }
+    }
 }
 
 impl Default for LlmConfig {
     fn default() -> Self {
         Self {
-            openai: Some(OpenAiConfig {
-                api_key_env: default_openai_key_env(),
-                base_url: default_openai_base_url(),
-            }),
-            providers: vec![],
+            default_provider: default_provider(),
+            providers: vec![
+                ProviderConfig {
+                    name: "openai".to_string(),
+                    api_key: None,
+                    api_key_env: Some("OPENAI_API_KEY".to_string()),
+                    base_url: Some("https://api.openai.com/v1".to_string()),
+                    default_model: Some("gpt-4o".to_string()),
+                },
+                ProviderConfig {
+                    name: "anthropic".to_string(),
+                    api_key: None,
+                    api_key_env: Some("ANTHROPIC_API_KEY".to_string()),
+                    base_url: Some("https://api.anthropic.com/v1".to_string()),
+                    default_model: Some("claude-3-5-sonnet-20241022".to_string()),
+                },
+                ProviderConfig {
+                    name: "deepseek".to_string(),
+                    api_key: None,
+                    api_key_env: Some("DEEPSEEK_API_KEY".to_string()),
+                    base_url: Some("https://api.deepseek.com/v1".to_string()),
+                    default_model: Some("deepseek-chat".to_string()),
+                },
+                ProviderConfig {
+                    name: "gemini".to_string(),
+                    api_key: None,
+                    api_key_env: Some("GEMINI_API_KEY".to_string()),
+                    base_url: Some("https://generativelanguage.googleapis.com/v1beta".to_string()),
+                    default_model: Some("gemini-1.5-flash".to_string()),
+                },
+                ProviderConfig {
+                    name: "openrouter".to_string(),
+                    api_key: None,
+                    api_key_env: Some("OPENROUTER_API_KEY".to_string()),
+                    base_url: Some("https://openrouter.ai/api/v1".to_string()),
+                    default_model: Some("openai/gpt-4o".to_string()),
+                },
+                ProviderConfig {
+                    name: "iflow".to_string(),
+                    api_key: None,
+                    api_key_env: Some("IFLOW_API_KEY".to_string()),
+                    base_url: Some("https://api.iflow.cn/v1".to_string()),
+                    default_model: Some("gpt-4o".to_string()),
+                },
+            ],
+        }
+    }
+}
+
+impl LlmConfig {
+    pub fn get_active_provider(&self) -> Option<&ProviderConfig> {
+        self.providers.iter().find(|p| p.name == self.default_provider)
+    }
+    
+    pub fn get_provider(&self, name: &str) -> Option<&ProviderConfig> {
+        self.providers.iter().find(|p| p.name == name)
+    }
+    
+    pub fn set_active_provider(&mut self, name: &str) -> bool {
+        if self.providers.iter().any(|p| p.name == name) {
+            self.default_provider = name.to_string();
+            true
+        } else {
+            false
+        }
+    }
+    
+    pub fn is_provider_configured(&self, name: &str) -> bool {
+        self.get_provider(name)
+            .map(|p| p.api_key.is_some() || p.api_key_env.as_ref().map(|e| std::env::var(e).is_ok()).unwrap_or(false))
+            .unwrap_or(false)
+    }
+    
+    pub fn add_or_update_provider(&mut self, config: ProviderConfig) {
+        if let Some(idx) = self.providers.iter().position(|p| p.name == config.name) {
+            self.providers[idx] = config;
+        } else {
+            self.providers.push(config);
         }
     }
 }
