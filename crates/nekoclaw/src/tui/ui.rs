@@ -61,6 +61,8 @@ fn draw_settings(f: &mut Frame, app: &App) {
             SettingsTab::Providers => 1,
             SettingsTab::Models => 2,
             SettingsTab::Gateway => 3,
+            SettingsTab::Tools => 4,
+            SettingsTab::Security => 5,
         })
         .block(
             Block::default()
@@ -77,6 +79,8 @@ fn draw_settings(f: &mut Frame, app: &App) {
         SettingsTab::Providers => draw_settings_providers(f, app, chunks[1]),
         SettingsTab::Models => draw_settings_models(f, app, chunks[1]),
         SettingsTab::Gateway => draw_settings_gateway(f, app, chunks[1]),
+        SettingsTab::Tools => draw_settings_tools(f, app, chunks[1]),
+        SettingsTab::Security => draw_settings_security(f, app, chunks[1]),
     }
     
     let help = Paragraph::new("Tab/→: Next tab | Shift+Tab/←: Prev tab | Esc: Close")
@@ -245,6 +249,76 @@ fn draw_settings_gateway(f: &mut Frame, app: &App, area: Rect) {
         .block(
             Block::default()
                 .title(" Gateway Configuration ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Blue)),
+        )
+        .wrap(Wrap { trim: true });
+    
+    f.render_widget(paragraph, area);
+}
+
+fn draw_settings_tools(f: &mut Frame, app: &App, area: Rect) {
+    let text = vec![
+        Line::from(vec![
+            Span::styled("Enabled Tools: ", Style::default().fg(Color::Cyan)),
+        ]),
+        Line::from("  • read - Read file contents"),
+        Line::from("  • write - Write content to a file"),
+        Line::from("  • edit - Edit a file"),
+        Line::from("  • ls - List directory contents"),
+        Line::from("  • glob - Find files matching a pattern"),
+        Line::from("  • grep - Search for patterns in files"),
+        Line::from("  • exec - Execute shell commands"),
+        Line::from("  • web_fetch - Fetch web page content"),
+        Line::from("  • web_search - Search the web"),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Sandbox Mode: ", Style::default().fg(Color::Cyan)),
+            Span::raw("Disabled"),
+        ]),
+        Line::from(vec![
+            Span::styled("Allowed Commands: ", Style::default().fg(Color::Cyan)),
+            Span::raw("All (not restricted)"),
+        ]),
+        Line::from(""),
+        Line::from("Press 'e' to edit enabled tools"),
+    ];
+    
+    let paragraph = Paragraph::new(text)
+        .block(
+            Block::default()
+                .title(" Tools Configuration ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Blue)),
+        )
+        .wrap(Wrap { trim: true });
+    
+    f.render_widget(paragraph, area);
+}
+
+fn draw_settings_security(f: &mut Frame, app: &App, area: Rect) {
+    let text = vec![
+        Line::from(vec![
+            Span::styled("Audit Log: ", Style::default().fg(Color::Cyan)),
+            Span::raw("Enabled"),
+        ]),
+        Line::from(vec![
+            Span::styled("JWT Expiration: ", Style::default().fg(Color::Cyan)),
+            Span::raw("168 hours (7 days)"),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Security Settings: ", Style::default().fg(Color::Cyan)),
+        ]),
+        Line::from("  • All connections are local (127.0.0.1)"),
+        Line::from("  • JWT tokens required for authentication"),
+        Line::from("  • Device authorization via codes"),
+    ];
+    
+    let paragraph = Paragraph::new(text)
+        .block(
+            Block::default()
+                .title(" Security Configuration ")
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::Blue)),
         )

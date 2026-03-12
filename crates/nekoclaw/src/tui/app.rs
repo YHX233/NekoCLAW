@@ -77,6 +77,8 @@ pub enum SettingsTab {
     Providers,
     Models,
     Gateway,
+    Tools,
+    Security,
 }
 
 pub struct App {
@@ -201,17 +203,21 @@ impl App {
             SettingsTab::General => SettingsTab::Providers,
             SettingsTab::Providers => SettingsTab::Models,
             SettingsTab::Models => SettingsTab::Gateway,
-            SettingsTab::Gateway => SettingsTab::General,
+            SettingsTab::Gateway => SettingsTab::Tools,
+            SettingsTab::Tools => SettingsTab::Security,
+            SettingsTab::Security => SettingsTab::General,
         };
         self.settings_selected = 0;
     }
     
     pub fn prev_settings_tab(&mut self) {
         self.settings_tab = match self.settings_tab {
-            SettingsTab::General => SettingsTab::Gateway,
+            SettingsTab::General => SettingsTab::Security,
             SettingsTab::Providers => SettingsTab::General,
             SettingsTab::Models => SettingsTab::Providers,
             SettingsTab::Gateway => SettingsTab::Models,
+            SettingsTab::Tools => SettingsTab::Gateway,
+            SettingsTab::Security => SettingsTab::Tools,
         };
         self.settings_selected = 0;
     }

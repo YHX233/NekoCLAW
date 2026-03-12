@@ -51,9 +51,11 @@ async fn main() -> anyhow::Result<()> {
         .init();
     
     match args.command {
-        Some(Commands::Start { port, host, no_tui, daemon }) => {
+        Some(Commands::Start { port, host, no_tui, web, daemon }) => {
             if daemon {
                 run_daemon(config, host, port).await?;
+            } else if web {
+                run_web_mode(config, host, port).await?;
             } else {
                 run_gateway(config, host, port, !no_tui).await?;
             }
@@ -250,6 +252,62 @@ async fn run_gateway(
     } else {
         gateway.run().await?;
     }
+    
+    Ok(())
+}
+
+/// Run in WebUI mode - starts gateway and opens browser
+async fn run_web_mode(
+    _config: Config,
+    host: String,
+    port: u16,
+) -> anyhow::Result<()> {
+    use std::process::Command;
+    
+    let gateway_config = GatewayConfig {
+        host: host.clone(),
+        port,
+        ..Default::default()
+    };
+    
+    let gateway = Gateway::new(gateway_config.clone());
+    let url = format!("http://{}:{}", host, port);
+    
+    println!("🚀 Starting NekoCLAW in WebUI mode...");
+    println!("   Gateway: {}", url);
+    println!("   Press Ctrl+C to stop\n");
+    
+    // Start gateway in background task
+    let gateway_handle = tokio::spawn(async move {
+        if let Err(e) = gateway.run().await {
+            error!("Gateway error: {}", e);
+        }
+    });
+    
+    // Wait a moment for gateway to start
+    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+    
+    // Try to open browser
+    let open_result = if cfg!(target_os = "macos") {
+        Command::new("open").arg(&url).spawn()
+    } else if cfg!(target_os = "linux") {
+        Command::new("xdg-open").arg(&url).spawn()
+    } else if cfg!(target_os = "windows") {
+        Command::new("cmd").args(["/C", "start", &url]).spawn()
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "Unsupported platform"
+        ))
+    };
+    
+    match open_result {
+        Ok(_) => println!("✅ Browser opened automatically"),
+        Err(e) => println!("⚠️  Could not open browser: {}", e),
+    }
+    
+    // Wait for gateway to finish (or user presses Ctrl+C)
+    let _ = gateway_handle.await;
     
     Ok(())
 }

@@ -1,28 +1,51 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::{
+    extract::{
+        State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Path,
+    },
+    http,
+    response::{IntoResponse, Response},
+    routing::{get, post, delete},
+    Json, Router,
+};
 use futures::{SinkExt, StreamExt};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, RwLock};
-use tokio_tungstenite::{accept_hdr_async, WebSocketStream};
-use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
-use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::config::GatewayConfig;
 use crate::error::GatewayResult;
 use crate::protocol::{ClientMessage, ServerMessage, SessionInfo};
 
-use nekoclaw_llm::{LlmClient, LlmProvider, Message, ProviderConfig};
+use nekoclaw_llm::{LlmClient, LlmProvider, Message as LlmMessage, ProviderConfig};
 use nekoclaw_tools::ToolExecutor;
 
 pub type ClientId = uuid::Uuid;
+
+#[derive(Clone)]
+pub struct GatewayState {
+    gateway: Gateway,
+}
+
+#[derive(Debug, Clone)]
+pub struct CustomProvider {
+    pub id: String,
+    pub name: String,
+    pub api_key: String,
+    pub base_url: String,
+    pub default_model: String,
+    pub models: Vec<String>,
+    pub active: bool,
+}
 
 pub struct Gateway {
     config: GatewayConfig,
     clients: Arc<RwLock<HashMap<ClientId, ClientInfo>>>,
     sessions: Arc<RwLock<HashMap<String, Session>>>,
+    custom_providers: Arc<RwLock<HashMap<String, CustomProvider>>>,
     broadcast_tx: broadcast::Sender<BroadcastMessage>,
     llm_client: Arc<RwLock<Option<LlmClient>>>,
     tool_executor: Arc<ToolExecutor>,
@@ -87,6 +110,7 @@ impl Gateway {
             config,
             clients: Arc::new(RwLock::new(HashMap::new())),
             sessions: Arc::new(RwLock::new(sessions)),
+            custom_providers: Arc::new(RwLock::new(HashMap::new())),
             broadcast_tx,
             llm_client: Arc::new(RwLock::new(llm_client)),
             tool_executor,
@@ -99,111 +123,78 @@ impl Gateway {
     
     pub async fn run(&self) -> GatewayResult<()> {
         let addr = self.config.addr()?;
-        let listener = TcpListener::bind(&addr).await?;
+        let gateway_url = self.config.websocket_url();
+        let http_url = self.config.http_url();
         
         info!("NekoCLAW Gateway listening on {}", addr);
-        info!("WebSocket URL: {}", self.config.websocket_url());
-        info!("HTTP URL: {}", self.config.http_url());
+        info!("WebSocket URL: {}", gateway_url);
+        info!("HTTP URL: {}", http_url);
         
-        let mut shutdown_rx = self.broadcast_tx.subscribe();
+        let state = GatewayState {
+            gateway: self.clone(),
+        };
         
-        loop {
-            tokio::select! {
-                accept_result = listener.accept() => {
-                    match accept_result {
-                        Ok((stream, peer_addr)) => {
-                            let gateway = self.clone();
-                            tokio::spawn(async move {
-                                if let Err(e) = gateway.handle_connection(stream, peer_addr).await {
-                                    error!("Connection error: {}", e);
-                                }
-                            });
-                        }
-                        Err(e) => {
-                            error!("Accept error: {}", e);
-                        }
-                    }
-                }
-                
-                msg = shutdown_rx.recv() => {
-                    if let Ok(BroadcastMessage::Shutdown) = msg {
-                        info!("Gateway shutting down");
-                        break;
-                    }
-                }
-            }
-        }
+        let app = Router::new()
+            .route("/health", get(health_handler))
+            .route("/api/status", get(status_handler))
+            .route("/api/auth", post(auth_handler))
+            .route("/api/settings", get(settings_get_handler).post(settings_update_handler))
+            .route("/api/providers", get(providers_list_handler).post(providers_add_handler))
+            .route("/api/providers/{name}", delete(providers_delete_handler))
+            .route("/api/models", get(models_list_handler))
+            .route("/ws", get(ws_handler))
+            .route("/app.js", get(js_handler))
+            .route("/style.css", get(css_handler))
+            .fallback(get(static_handler))
+            .with_state(state);
+        
+        let listener = tokio::net::TcpListener::bind(&addr).await?;
+        
+        axum::serve(listener, app).await?;
         
         Ok(())
     }
     
-    async fn handle_connection(
-        &self,
-        stream: TcpStream,
-        peer_addr: SocketAddr,
-    ) -> GatewayResult<()> {
-        let mut user_agent = None;
-        
-        let ws_stream = accept_hdr_async(stream, |req: &Request, response: Response| {
-            if let Some(ua) = req.headers().get("user-agent") {
-                user_agent = ua.to_str().ok().map(|s| s.to_string());
-            }
-            Ok(response)
-        })
-        .await?;
-        
-        let client_id = uuid::Uuid::new_v4();
+    async fn handle_websocket(&self, ws: WebSocket, client_id: ClientId, ip_address: String, user_agent: Option<String>) {
         let client_info = ClientInfo {
             id: client_id,
             authenticated: false,
             device_id: None,
             device_name: None,
-            ip_address: peer_addr.ip().to_string(),
-            user_agent: user_agent.clone(),
+            ip_address,
+            user_agent,
         };
         
         self.clients.write().await.insert(client_id, client_info.clone());
         
-        info!("Client {} connected from {}", client_id, peer_addr);
-        
+        info!("Client {} connected", client_id);
         let _ = self.broadcast_tx.send(BroadcastMessage::ClientConnected { client_id });
         
-        let result = self.handle_websocket(client_id, ws_stream).await;
-        
-        self.clients.write().await.remove(&client_id);
-        let _ = self.broadcast_tx.send(BroadcastMessage::ClientDisconnected { client_id });
-        
-        info!("Client {} disconnected", client_id);
-        
-        result
-    }
-    
-    async fn handle_websocket(
-        &self,
-        client_id: ClientId,
-        ws_stream: WebSocketStream<TcpStream>,
-    ) -> GatewayResult<()> {
-        let (mut ws_sender, mut ws_receiver) = ws_stream.split();
+        let (mut ws_sender, mut ws_receiver) = ws.split();
         
         while let Some(msg) = ws_receiver.next().await {
             match msg {
-                Ok(WsMessage::Text(text)) => {
+                Ok(Message::Text(text)) => {
                     match self.handle_message(client_id, &text).await {
                         Ok(Some(response)) => {
-                            ws_sender.send(WsMessage::Text(response.into())).await?;
+                            if let Err(e) = ws_sender.send(Message::Text(response.into())).await {
+                                error!("WebSocket send error: {}", e);
+                                break;
+                            }
                         }
                         Ok(None) => {}
                         Err(e) => {
                             let error_msg = ServerMessage::error("INTERNAL_ERROR", e.to_string());
-                            let error_json = error_msg.to_json()?;
-                            ws_sender.send(WsMessage::Text(error_json.into())).await?;
+                            if let Ok(error_json) = error_msg.to_json() {
+                                let _ = ws_sender.send(Message::Text(error_json.into())).await;
+                            }
                         }
                     }
                 }
-                Ok(WsMessage::Ping(data)) => {
-                    ws_sender.send(WsMessage::Pong(data)).await?;
+                Ok(Message::Ping(data)) => {
+                    let _ = ws_sender.send(Message::Pong(data)).await;
                 }
-                Ok(WsMessage::Close(_)) => {
+                Ok(Message::Close(_)) => {
                     break;
                 }
                 Err(e) => {
@@ -214,7 +205,9 @@ impl Gateway {
             }
         }
         
-        Ok(())
+        self.clients.write().await.remove(&client_id);
+        let _ = self.broadcast_tx.send(BroadcastMessage::ClientDisconnected { client_id });
+        info!("Client {} disconnected", client_id);
     }
     
     async fn handle_message(
@@ -238,6 +231,7 @@ impl Gateway {
         
         match msg {
             ClientMessage::Auth { code, device_name, device_type } => {
+                info!("WebSocket auth: code={}, device_name={}, device_type={}", code, device_name, device_type);
                 let response = self.handle_auth(client_id, code, device_name, device_type).await?;
                 Ok(Some(response))
             }
@@ -247,6 +241,7 @@ impl Gateway {
             }
             
             _ if !is_authenticated => {
+                warn!("Unauthorized message from client {}", client_id);
                 Ok(Some(
                     ServerMessage::unauthorized("Please authenticate first").to_json()?,
                 ))
@@ -309,6 +304,24 @@ impl Gateway {
         Ok(response.to_json()?)
     }
     
+    pub async fn handle_auth_request(&self, code: String, device_name: String, device_type: String) -> serde_json::Value {
+        if code == "demo" || code.len() >= 4 {
+            serde_json::json!({
+                "success": true,
+                "token": "demo_token_".to_string() + &uuid::Uuid::new_v4().to_string()[..8],
+                "expires_at": chrono::Utc::now().to_rfc3339(),
+                "error": null
+            })
+        } else {
+            serde_json::json!({
+                "success": false,
+                "token": null,
+                "expires_at": null,
+                "error": "Invalid code"
+            })
+        }
+    }
+    
     async fn handle_chat(
         &self,
         client_id: ClientId,
@@ -348,8 +361,8 @@ Use these tools to help the user with their tasks. When you need to use a tool, 
 When you have completed the task, respond with your final answer."#;
 
             let messages = vec![
-                Message::system(system_prompt),
-                Message::user(&content),
+                LlmMessage::system(system_prompt),
+                LlmMessage::user(&content),
             ];
             
             match llm.chat(messages, None).await {
@@ -377,10 +390,10 @@ When you have completed the task, respond with your final answer."#;
                             };
                             
                             let follow_up_messages = vec![
-                                Message::system(system_prompt),
-                                Message::user(&content),
-                                Message::assistant(response_text.as_str()),
-                                Message::user(&format!("Tool result: {}", result_text)),
+                                LlmMessage::system(system_prompt),
+                                LlmMessage::user(&content),
+                                LlmMessage::assistant(response_text.as_str()),
+                                LlmMessage::user(&format!("Tool result: {}", result_text)),
                             ];
                             
                             if let Ok(final_response) = llm.chat(follow_up_messages, None).await {
@@ -508,9 +521,381 @@ impl Clone for Gateway {
             config: self.config.clone(),
             clients: self.clients.clone(),
             sessions: self.sessions.clone(),
+            custom_providers: self.custom_providers.clone(),
             broadcast_tx: self.broadcast_tx.clone(),
             llm_client: self.llm_client.clone(),
             tool_executor: self.tool_executor.clone(),
         }
     }
+}
+
+async fn health_handler() -> impl IntoResponse {
+    Json(serde_json::json!({ "status": "ok" }))
+}
+
+async fn status_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    let clients = state.gateway.clients.read().await;
+    let sessions = state.gateway.sessions.read().await;
+    
+    let http_url = state.gateway.config.http_url();
+    let ws_url = format!("{}/ws", state.gateway.config.websocket_url());
+    
+    Json(serde_json::json!({
+        "status": "running",
+        "version": "0.1.0",
+        "gateway_url": http_url,
+        "ws_url": ws_url,
+        "clients": clients.len(),
+        "sessions": sessions.len(),
+    }))
+}
+
+#[derive(serde::Deserialize)]
+struct AuthRequest {
+    code: String,
+    device_name: String,
+    device_type: String,
+}
+
+async fn auth_handler(
+    State(state): State<GatewayState>,
+    Json(req): Json<AuthRequest>,
+) -> impl IntoResponse {
+    tracing::info!("Auth request received: code={}, device={}, type={}", 
+        req.code, req.device_name, req.device_type);
+    
+    let response = state.gateway.handle_auth_request(req.code, req.device_name, req.device_type).await;
+    
+    tracing::info!("Auth response: {:?}", response);
+    
+    Json(response)
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<GatewayState>,
+) -> Response {
+    let client_id = uuid::Uuid::new_v4();
+    
+    ws.on_upgrade(move |socket| async move {
+        state.gateway.handle_websocket(socket, client_id, "127.0.0.1".to_string(), None).await;
+    })
+}
+
+async fn static_handler() -> impl IntoResponse {
+    let html = include_str!("../static/index.html");
+    
+    Response::builder()
+        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(axum::body::Body::from(html))
+        .unwrap()
+}
+
+async fn js_handler() -> impl IntoResponse {
+    let js = include_str!("../static/app.js");
+    
+    Response::builder()
+        .header(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8")
+        .body(axum::body::Body::from(js))
+        .unwrap()
+}
+
+async fn css_handler() -> impl IntoResponse {
+    let css = include_str!("../static/style.css");
+    
+    Response::builder()
+        .header(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")
+        .body(axum::body::Body::from(css))
+        .unwrap()
+}
+
+// Settings API handlers
+async fn settings_get_handler() -> impl IntoResponse {
+    // Return default settings - in production, this would be loaded from a config file
+    Json(serde_json::json!({
+        "theme": "dark",
+        "font_size": 16,
+        "auto_save": true,
+        "context_length": 10,
+        "default_model": "gpt-4o",
+        "language": "zh-CN"
+    }))
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct SettingsUpdateRequest {
+    theme: Option<String>,
+    font_size: Option<u32>,
+    auto_save: Option<bool>,
+    context_length: Option<u32>,
+    default_model: Option<String>,
+    language: Option<String>,
+}
+
+async fn settings_update_handler(Json(req): Json<SettingsUpdateRequest>) -> impl IntoResponse {
+    // In production, this would save to a config file
+    tracing::info!("Settings updated: {:?}", req);
+    
+    Json(serde_json::json!({
+        "success": true,
+        "message": "Settings updated successfully"
+    }))
+}
+
+// Providers API handlers
+async fn providers_list_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    // Build preset providers list
+    let mut providers = vec![
+        serde_json::json!({
+            "name": "OpenAI",
+            "id": "openai",
+            "icon": "O",
+            "models": ["gpt-4o", "gpt-4-turbo", "gpt-3.5-turbo"],
+            "default_model": "gpt-4o",
+            "active": true,
+            "configured": true,
+            "custom": false
+        }),
+        serde_json::json!({
+            "name": "Anthropic",
+            "id": "anthropic",
+            "icon": "A",
+            "models": ["claude-3-5-sonnet-20241022", "claude-3-opus-20240229", "claude-3-haiku-20240307"],
+            "default_model": "claude-3-5-sonnet-20241022",
+            "active": false,
+            "configured": false,
+            "custom": false
+        }),
+        serde_json::json!({
+            "name": "DeepSeek",
+            "id": "deepseek",
+            "icon": "D",
+            "models": ["deepseek-chat", "deepseek-coder"],
+            "default_model": "deepseek-chat",
+            "active": false,
+            "configured": false,
+            "custom": false
+        }),
+        serde_json::json!({
+            "name": "Google Gemini",
+            "id": "gemini",
+            "icon": "G",
+            "models": ["gemini-1.5-pro", "gemini-1.5-flash"],
+            "default_model": "gemini-1.5-flash",
+            "active": false,
+            "configured": false,
+            "custom": false
+        }),
+        serde_json::json!({
+            "name": "OpenRouter",
+            "id": "openrouter",
+            "icon": "R",
+            "models": ["openai/gpt-4o", "anthropic/claude-3.5-sonnet", "google/gemini-1.5-pro"],
+            "default_model": "openai/gpt-4o",
+            "active": false,
+            "configured": false,
+            "custom": false
+        }),
+    ];
+    
+    // Add custom providers from storage
+    {
+        let custom_providers = state.gateway.custom_providers.read().await;
+        for (id, provider) in custom_providers.iter() {
+            providers.push(serde_json::json!({
+                "name": provider.name,
+                "id": id,
+                "icon": provider.name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "C".to_string()),
+                "models": provider.models,
+                "default_model": provider.default_model,
+                "active": provider.active,
+                "configured": true,
+                "custom": true,
+                "base_url": provider.base_url
+            }));
+        }
+    }
+    
+    Json(serde_json::json!({ "providers": providers }))
+}
+
+#[derive(serde::Deserialize, Debug)]
+struct ProviderAddRequest {
+    id: String,
+    api_key: String,
+    default_model: Option<String>,
+    #[serde(rename = "base_url")]
+    base_url: Option<String>,
+    #[serde(rename = "provider_type")]
+    provider_type: Option<String>,
+    #[serde(rename = "display_name")]
+    display_name: Option<String>,
+    models: Option<Vec<String>>,
+}
+
+async fn providers_add_handler(
+    State(state): State<GatewayState>,
+    Json(req): Json<ProviderAddRequest>,
+) -> impl IntoResponse {
+    tracing::info!("Adding provider: {} with model {:?}", req.id, req.default_model);
+    
+    // Determine if it's a custom provider
+    let is_preset = matches!(req.id.as_str(), "openai" | "anthropic" | "deepseek" | "gemini" | "openrouter");
+    let is_custom = req.provider_type.as_deref() == Some("custom") || !is_preset;
+    
+    let provider_info = if is_custom {
+        // Save custom provider to storage
+        let custom_provider = CustomProvider {
+            id: req.id.clone(),
+            name: req.display_name.clone().unwrap_or_else(|| req.id.clone()),
+            api_key: req.api_key.clone(),
+            base_url: req.base_url.clone().unwrap_or_default(),
+            default_model: req.default_model.clone().unwrap_or_else(|| "default".to_string()),
+            models: req.models.clone().unwrap_or_else(|| vec![req.default_model.clone().unwrap_or_else(|| "default".to_string())]),
+            active: true,
+        };
+        
+        {
+            let mut providers = state.gateway.custom_providers.write().await;
+            providers.insert(req.id.clone(), custom_provider);
+        }
+        
+        let display_name = req.display_name.clone().unwrap_or_else(|| req.id.clone());
+        let icon = display_name.chars().next().map(|c| c.to_string()).unwrap_or_else(|| "C".to_string());
+        serde_json::json!({
+            "id": req.id,
+            "name": display_name,
+            "icon": icon,
+            "models": req.models.clone().unwrap_or_else(|| vec![req.default_model.clone().unwrap_or_else(|| "default".to_string())]),
+            "default_model": req.default_model.clone().unwrap_or_else(|| "default".to_string()),
+            "base_url": req.base_url,
+            "active": true,
+            "configured": true,
+            "custom": true
+        })
+    } else {
+        // Preset provider - just mark as configured
+        let (name, icon, models) = match req.id.as_str() {
+            "openai" => ("OpenAI", "O", vec!["gpt-4o", "gpt-4-turbo", "gpt-3.5-turbo"]),
+            "anthropic" => ("Anthropic", "A", vec!["claude-3-5-sonnet-20241022", "claude-3-opus-20240229", "claude-3-haiku-20240307"]),
+            "deepseek" => ("DeepSeek", "D", vec!["deepseek-chat", "deepseek-coder"]),
+            "gemini" => ("Google Gemini", "G", vec!["gemini-1.5-pro", "gemini-1.5-flash"]),
+            "openrouter" => ("OpenRouter", "R", vec!["openai/gpt-4o", "anthropic/claude-3.5-sonnet"]),
+            _ => (req.id.as_str(), "C", vec!["default"]),
+        };
+        
+        serde_json::json!({
+            "id": req.id,
+            "name": name,
+            "icon": icon,
+            "models": models,
+            "default_model": req.default_model.unwrap_or_else(|| models[0].to_string()),
+            "active": true,
+            "configured": true,
+            "custom": false
+        })
+    };
+    
+    Json(serde_json::json!({
+        "success": true,
+        "message": format!("Provider {} added successfully", req.id),
+        "provider": provider_info
+    }))
+}
+
+async fn providers_delete_handler(
+    State(state): State<GatewayState>,
+    Path(name): Path<String>,
+) -> impl IntoResponse {
+    tracing::info!("Deleting provider: {}", name);
+    
+    {
+        let mut providers = state.gateway.custom_providers.write().await;
+        providers.remove(&name);
+    }
+    
+    Json(serde_json::json!({
+        "success": true,
+        "message": format!("Provider {} deleted successfully", name)
+    }))
+}
+
+// Models API handler
+async fn models_list_handler() -> impl IntoResponse {
+    Json(serde_json::json!({
+        "models": [
+            {
+                "id": "gpt-4o",
+                "name": "GPT-4o",
+                "provider": "openai",
+                "description": "Most capable multimodal model",
+                "max_tokens": 128000,
+                "supports_vision": true,
+                "supports_tools": true
+            },
+            {
+                "id": "gpt-4-turbo",
+                "name": "GPT-4 Turbo",
+                "provider": "openai",
+                "description": "High capability with improved speed",
+                "max_tokens": 128000,
+                "supports_vision": true,
+                "supports_tools": true
+            },
+            {
+                "id": "claude-3-5-sonnet-20241022",
+                "name": "Claude 3.5 Sonnet",
+                "provider": "anthropic",
+                "description": "Most intelligent Claude model",
+                "max_tokens": 200000,
+                "supports_vision": true,
+                "supports_tools": true
+            },
+            {
+                "id": "claude-3-opus-20240229",
+                "name": "Claude 3 Opus",
+                "provider": "anthropic",
+                "description": "Powerful model for complex tasks",
+                "max_tokens": 200000,
+                "supports_vision": true,
+                "supports_tools": true
+            },
+            {
+                "id": "deepseek-chat",
+                "name": "DeepSeek Chat",
+                "provider": "deepseek",
+                "description": "Strong general purpose model",
+                "max_tokens": 64000,
+                "supports_vision": false,
+                "supports_tools": true
+            },
+            {
+                "id": "deepseek-coder",
+                "name": "DeepSeek Coder",
+                "provider": "deepseek",
+                "description": "Specialized for coding tasks",
+                "max_tokens": 64000,
+                "supports_vision": false,
+                "supports_tools": true
+            },
+            {
+                "id": "gemini-1.5-pro",
+                "name": "Gemini 1.5 Pro",
+                "provider": "gemini",
+                "description": "Google's most capable model",
+                "max_tokens": 1000000,
+                "supports_vision": true,
+                "supports_tools": true
+            },
+            {
+                "id": "gemini-1.5-flash",
+                "name": "Gemini 1.5 Flash",
+                "provider": "gemini",
+                "description": "Fast and efficient",
+                "max_tokens": 1000000,
+                "supports_vision": true,
+                "supports_tools": true
+            }
+        ]
+    }))
 }

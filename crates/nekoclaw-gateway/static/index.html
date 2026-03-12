@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NekoCLAW</title>
+    <link rel="stylesheet" href="/style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="app">
+        <!-- 顶部导航栏 -->
+        <nav class="navbar">
+            <div class="nav-brand">
+                <div class="logo">
+                    <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+                        <rect width="32" height="32" rx="8" fill="url(#logo-gradient)"/>
+                        <path d="M10 12c0-1 1-2 2-2s2 1 2 2-1 2-2 2-2-1-2-2zm8 0c0-1 1-2 2-2s2 1 2 2-1 2-2 2-2-1-2-2z" fill="white"/>
+                        <path d="M8 18c2 3 5 5 8 5s6-2 8-5" stroke="white" stroke-width="2" stroke-linecap="round"/>
+                        <defs>
+                            <linearGradient id="logo-gradient" x1="0" y1="0" x2="32" y2="32">
+                                <stop stop-color="#667eea"/>
+                                <stop offset="1" stop-color="#764ba2"/>
+                            </linearGradient>
+                        </defs>
+                    </svg>
+                </div>
+                <span class="brand-text">NekoCLAW</span>
+            </div>
+            <div class="nav-center" id="nav-menu" style="display: none;">
+                <button class="nav-tab active" data-page="chat">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                    </svg>
+                    <span>聊天</span>
+                </button>
+                <button class="nav-tab" data-page="settings">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <circle cx="12" cy="12" r="3"/>
+                        <path d="M12 1v6m0 6v6m4.22-10.22l4.24-4.24M6.34 6.34L2.1 2.1m17.8 17.8l-4.24-4.24M6.34 17.66l-4.24 4.24M23 12h-6m-6 0H1m20.24-4.24l-4.24 4.24M6.34 6.34l-4.24-4.24"/>
+                    </svg>
+                    <span>设置</span>
+                </button>
+            </div>
+            <div class="nav-status">
+                <span class="status-indicator" id="status-dot"></span>
+                <span class="status-text" id="status">Connecting...</span>
+            </div>
+        </nav>
+
+        <!-- 主内容区 -->
+        <main class="main-content">
+            <!-- 认证页面 -->
+            <div id="auth-container" class="auth-page">
+                <div class="auth-card">
+                    <div class="auth-header">
+                        <div class="auth-icon">
+                            <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
+                                <rect width="48" height="48" rx="12" fill="url(#auth-gradient)"/>
+                                <path d="M24 14v20m-10-10h20" stroke="white" stroke-width="3" stroke-linecap="round"/>
+                                <defs>
+                                    <linearGradient id="auth-gradient" x1="0" y1="0" x2="48" y2="48">
+                                        <stop stop-color="#667eea"/>
+                                        <stop offset="1" stop-color="#764ba2"/>
+                                    </linearGradient>
+                                </defs>
+                            </svg>
+                        </div>
+                        <h1 class="auth-title">欢迎回来</h1>
+                        <p class="auth-subtitle">输入授权码以连接到 NekoCLAW</p>
+                    </div>
+
+                    <form id="auth-form" class="auth-form">
+                        <div class="input-group">
+                            <label class="input-label">授权码</label>
+                            <div class="input-wrapper">
+                                <input 
+                                    type="text" 
+                                    id="code" 
+                                    class="input-field" 
+                                    placeholder="输入授权码 (如: 123456)"
+                                    required
+                                    autocomplete="off"
+                                >
+                                <div class="input-focus-border"></div>
+                            </div>
+                        </div>
+
+                        <div class="input-group">
+                            <label class="input-label">设备名称</label>
+                            <div class="input-wrapper">
+                                <input 
+                                    type="text" 
+                                    id="device-name" 
+                                    class="input-field" 
+                                    placeholder="Web Browser"
+                                    value="Web Browser"
+                                >
+                                <div class="input-focus-border"></div>
+                            </div>
+                        </div>
+
+                        <button type="submit" class="btn btn-primary btn-full">
+                            <span class="btn-text">连接</span>
+                            <svg class="btn-icon" width="20" height="20" viewBox="0 0 20 20" fill="none">
+                                <path d="M4 10h12m0 0l-4-4m4 4l-4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                            </svg>
+                        </button>
+                    </form>
+
+                    <div id="auth-error" class="alert alert-error" style="display: none;">
+                        <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                            <circle cx="10" cy="10" r="9" stroke="currentColor" stroke-width="2"/>
+                            <path d="M10 6v5m0 3v.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                        </svg>
+                        <span class="alert-text"></span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 聊天页面 -->
+            <div id="chat-page" class="page chat-page" style="display: none;">
+                <div class="chat-layout">
+                    <!-- 侧边栏 -->
+                    <aside class="sidebar">
+                        <div class="sidebar-header">
+                            <button class="btn btn-secondary btn-sm" id="new-chat-btn">
+                                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                                    <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                                </svg>
+                                <span>新对话</span>
+                            </button>
+                        </div>
+                        <div class="session-list" id="session-list">
+                            <div class="session-item active">
+                                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                                    <path d="M14 10a2 2 0 01-2 2H6l-4 2V4a2 2 0 012-2h8a2 2 0 012 2v6z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                                </svg>
+                                <span class="session-name">当前对话</span>
+                            </div>
+                        </div>
+                    </aside>
+
+                    <!-- 聊天区域 -->
+                    <div class="chat-area">
+                        <div class="messages-container" id="messages">
+                            <!-- 欢迎消息 -->
+                            <div class="welcome-message">
+                                <div class="welcome-icon">
+                                    <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
+                                        <rect width="64" height="64" rx="16" fill="url(#welcome-gradient)"/>
+                                        <path d="M20 24c0-2 2-4 4-4s4 2 4 4-2 4-4 4-4-2-4-4zm16 0c0-2 2-4 4-4s4 2 4 4-2 4-4 4-4-2-4-4z" fill="white"/>
+                                        <path d="M16 36c4 6 10 10 16 10s12-4 16-10" stroke="white" stroke-width="3" stroke-linecap="round"/>
+                                        <defs>
+                                            <linearGradient id="welcome-gradient" x1="0" y1="0" x2="64" y2="64">
+                                                <stop stop-color="#667eea"/>
+                                                <stop offset="1" stop-color="#764ba2"/>
+                                            </linearGradient>
+                                        </defs>
+                                    </svg>
+                                </div>
+                                <h2 class="welcome-title">NekoCLAW 已就绪</h2>
+                                <p class="welcome-desc">开始你的对话，我会尽力帮助你</p>
+                            </div>
+                        </div>
+
+                        <div class="input-container">
+                            <div class="input-box">
+                                <textarea 
+                                    id="message-input" 
+                                    class="chat-input" 
+                                    placeholder="输入消息..."
+                                    rows="1"
+                                ></textarea>
+                                <button class="send-btn" id="send-btn">
+                                    <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                                        <path d="M2 10l16-8-8 8-8 8 16-8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                                    </svg>
+                                </button>
+                            </div>
+                            <p class="input-hint">按 Enter 发送，Shift + Enter 换行</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 设置页面 -->
+            <div id="settings-page" class="page settings-page" style="display: none;">
+                <div class="settings-layout">
+                    <!-- 设置侧边栏 -->
+                    <aside class="settings-sidebar">
+                        <div class="settings-nav">
+                            <button class="settings-nav-item active" data-section="general">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="3"/>
+                                    <path d="M12 1v6m0 6v6m4.22-10.22l4.24-4.24M6.34 6.34L2.1 2.1m17.8 17.8l-4.24-4.24M6.34 17.66l-4.24 4.24M23 12h-6m-6 0H1m20.24-4.24l-4.24 4.24M6.34 6.34l-4.24-4.24"/>
+                                </svg>
+                                <span>通用设置</span>
+                            </button>
+                            <button class="settings-nav-item" data-section="providers">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
+                                    <line x1="8" y1="21" x2="16" y2="21"/>
+                                    <line x1="12" y1="17" x2="12" y2="21"/>
+                                </svg>
+                                <span>模型提供商</span>
+                            </button>
+                            <button class="settings-nav-item" data-section="appearance">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="5"/>
+                                    <path d="M12 1v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72l1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+                                </svg>
+                                <span>外观</span>
+                            </button>
+                            <button class="settings-nav-item" data-section="about">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10"/>
+                                    <line x1="12" y1="16" x2="12" y2="12"/>
+                                    <line x1="12" y1="8" x2="12.01" y2="8"/>
+                                </svg>
+                                <span>关于</span>
+                            </button>
+                        </div>
+                    </aside>
+
+                    <!-- 设置内容区 -->
+                    <div class="settings-content">
+                        <!-- 通用设置 -->
+                        <div id="settings-general" class="settings-section active">
+                            <h2 class="settings-title">通用设置</h2>
+                            
+                            <div class="settings-group">
+                                <h3 class="settings-group-title">语言模型</h3>
+                                <div class="settings-item">
+                                    <div class="settings-item-info">
+                                        <label class="settings-label">默认模型</label>
+                                        <p class="settings-desc">选择默认使用的 AI 模型</p>
+                                    </div>
+                                    <select class="settings-select" id="setting-model">
+                                        <option value="gpt-4o">GPT-4o</option>
+                                        <option value="gpt-4-turbo">GPT-4 Turbo</option>
+                                        <option value="claude-3-5-sonnet">Claude 3.5 Sonnet</option>
+                                        <option value="deepseek-chat">DeepSeek Chat</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="settings-group">
+                                <h3 class="settings-group-title">会话</h3>
+                                <div class="settings-item">
+                                    <div class="settings-item-info">
+                                        <label class="settings-label">自动保存会话</label>
+                                        <p class="settings-desc">自动保存对话历史到本地</p>
+                                    </div>
+                                    <label class="toggle">
+                                        <input type="checkbox" id="setting-auto-save" checked>
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="settings-item">
+                                    <div class="settings-item-info">
+                                        <label class="settings-label">上下文消息数</label>
+                                        <p class="settings-desc">保留的上下文消息数量</p>
+                                    </div>
+                                    <input type="number" class="settings-input" id="setting-context-length" value="10" min="1" max="50">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 模型提供商设置 -->
+                        <div id="settings-providers" class="settings-section" style="display: none;">
+                            <h2 class="settings-title">模型提供商</h2>
+                            
+                            <div class="settings-group">
+                                <h3 class="settings-group-title">已配置的提供商</h3>
+                                <div id="providers-list" class="providers-list">
+                                    <!-- 动态生成 -->
+                                </div>
+                            </div>
+
+                            <div class="settings-group">
+                                <h3 class="settings-group-title">添加预设提供商</h3>
+                                <div class="settings-form">
+                                    <div class="input-group">
+                                        <label class="input-label">选择提供商</label>
+                                        <select class="settings-select" id="new-provider-name">
+                                            <option value="">-- 选择预设提供商 --</option>
+                                            <option value="openai">OpenAI</option>
+                                            <option value="anthropic">Anthropic</option>
+                                            <option value="deepseek">DeepSeek</option>
+                                            <option value="gemini">Google Gemini</option>
+                                            <option value="openrouter">OpenRouter</option>
+                                            <option value="custom">-- 自定义提供商 --</option>
+                                        </select>
+                                    </div>
+                                    <div class="input-group">
+                                        <label class="input-label">API Key</label>
+                                        <input type="password" class="input-field" id="new-provider-key" placeholder="输入 API Key">
+                                    </div>
+                                    <div class="input-group">
+                                        <label class="input-label">默认模型 (可选)</label>
+                                        <input type="text" class="input-field" id="new-provider-model" placeholder="如: gpt-4o">
+                                    </div>
+                                    <button class="btn btn-primary" id="add-provider-btn">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <line x1="12" y1="5" x2="12" y2="19"/>
+                                            <line x1="5" y1="12" x2="19" y2="12"/>
+                                        </svg>
+                                        <span>添加提供商</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="settings-group">
+                                <h3 class="settings-group-title">添加自定义提供商</h3>
+                                <div class="settings-form">
+                                    <div class="input-group">
+                                        <label class="input-label">提供商名称</label>
+                                        <input type="text" class="input-field" id="custom-provider-name" placeholder="如: My Custom AI">
+                                    </div>
+                                    <div class="input-group">
+                                        <label class="input-label">提供商 ID</label>
+                                        <input type="text" class="input-field" id="custom-provider-id" placeholder="如: custom-ai (用于标识)">
+                                    </div>
+                                    <div class="input-group">
+                                        <label class="input-label">API Base URL</label>
+                                        <input type="text" class="input-field" id="custom-provider-url" placeholder="如: https://api.example.com/v1">
+                                    </div>
+                                    <div class="input-group">
+                                        <label class="input-label">API Key</label>
+                                        <input type="password" class="input-field" id="custom-provider-key" placeholder="输入 API Key">
+                                    </div>
+                                    <div class="input-group">
+                                        <label class="input-label">默认模型</label>
+                                        <input type="text" class="input-field" id="custom-provider-model" placeholder="如: gpt-4">
+                                    </div>
+                                    <div class="input-group">
+                                        <label class="input-label">模型列表 (可选，每行一个)</label>
+                                        <textarea class="input-field" id="custom-provider-models" rows="3" placeholder="gpt-4&#10;gpt-3.5-turbo"></textarea>
+                                    </div>
+                                    <button class="btn btn-primary" id="add-custom-provider-btn">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <line x1="12" y1="5" x2="12" y2="19"/>
+                                            <line x1="5" y1="12" x2="19" y2="12"/>
+                                        </svg>
+                                        <span>添加自定义提供商</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 外观设置 -->
+                        <div id="settings-appearance" class="settings-section" style="display: none;">
+                            <h2 class="settings-title">外观</h2>
+                            
+                            <div class="settings-group">
+                                <h3 class="settings-group-title">主题</h3>
+                                <div class="theme-options">
+                                    <label class="theme-option active">
+                                        <input type="radio" name="theme" value="dark" checked>
+                                        <div class="theme-preview dark">
+                                            <div class="theme-preview-header"></div>
+                                            <div class="theme-preview-content"></div>
+                                        </div>
+                                        <span>深色主题</span>
+                                    </label>
+                                    <label class="theme-option">
+                                        <input type="radio" name="theme" value="light">
+                                        <div class="theme-preview light">
+                                            <div class="theme-preview-header"></div>
+                                            <div class="theme-preview-content"></div>
+                                        </div>
+                                        <span>浅色主题</span>
+                                    </label>
+                                    <label class="theme-option">
+                                        <input type="radio" name="theme" value="auto">
+                                        <div class="theme-preview auto">
+                                            <div class="theme-preview-header"></div>
+                                            <div class="theme-preview-content"></div>
+                                        </div>
+                                        <span>跟随系统</span>
+                                    </label>
+                                </div>
+                            </div>
+
+                            <div class="settings-group">
+                                <h3 class="settings-group-title">字体大小</h3>
+                                <div class="settings-item">
+                                    <div class="settings-item-info">
+                                        <label class="settings-label">界面字体大小</label>
+                                    </div>
+                                    <div class="font-size-slider">
+                                        <span class="font-size-label">小</span>
+                                        <input type="range" min="12" max="20" value="16" class="slider" id="setting-font-size">
+                                        <span class="font-size-label">大</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 关于页面 -->
+                        <div id="settings-about" class="settings-section" style="display: none;">
+                            <div class="about-card">
+                                <div class="about-logo">
+                                    <svg width="80" height="80" viewBox="0 0 32 32" fill="none">
+                                        <rect width="32" height="32" rx="8" fill="url(#logo-gradient)"/>
+                                        <path d="M10 12c0-1 1-2 2-2s2 1 2 2-1 2-2 2-2-1-2-2zm8 0c0-1 1-2 2-2s2 1 2 2-1 2-2 2-2-1-2-2z" fill="white"/>
+                                        <path d="M8 18c2 3 5 5 8 5s6-2 8-5" stroke="white" stroke-width="2" stroke-linecap="round"/>
+                                    </svg>
+                                </div>
+                                <h2 class="about-title">NekoCLAW</h2>
+                                <p class="about-version">版本 0.1.0</p>
+                                <p class="about-desc">本地优先的 AI Agent 平台</p>
+                                
+                                <div class="about-links">
+                                    <a href="#" class="about-link">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/>
+                                        </svg>
+                                        <span>GitHub</span>
+                                    </a>
+                                    <a href="#" class="about-link">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <circle cx="12" cy="12" r="10"/>
+                                            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
+                                            <line x1="12" y1="17" x2="12.01" y2="17"/>
+                                        </svg>
+                                        <span>文档</span>
+                                    </a>
+                                </div>
+
+                                <div class="about-info">
+                                    <div class="about-info-item">
+                                        <span class="about-info-label">Gateway 状态</span>
+                                        <span class="about-info-value" id="about-gateway-status">运行中</span>
+                                    </div>
+                                    <div class="about-info-item">
+                                        <span class="about-info-label">WebSocket</span>
+                                        <span class="about-info-value" id="about-ws-status">已连接</span>
+                                    </div>
+                                    <div class="about-info-item">
+                                        <span class="about-info-label">活跃会话</span>
+                                        <span class="about-info-value" id="about-active-sessions">1</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script src="/app.js"></script>
+</body>
+</html>

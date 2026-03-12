@@ -6,18 +6,21 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     #[serde(default)]
     pub agent: AgentConfig,
-    
+
     #[serde(default)]
     pub gateway: GatewayConfig,
-    
+
     #[serde(default)]
     pub llm: LlmConfig,
-    
+
     #[serde(default)]
     pub tools: ToolsConfig,
-    
+
     #[serde(default)]
     pub security: SecurityConfig,
+
+    #[serde(default)]
+    pub ui: UiConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -268,6 +271,40 @@ impl Default for SecurityConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiConfig {
+    #[serde(default = "default_ui_mode")]
+    pub mode: UiMode,
+
+    #[serde(default = "default_true")]
+    pub auto_open_browser: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiMode {
+    Tui,
+    Web,
+    Auto,
+}
+
+fn default_ui_mode() -> UiMode {
+    UiMode::Auto
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_ui_mode(),
+            auto_open_browser: true,
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -276,6 +313,7 @@ impl Default for Config {
             llm: LlmConfig::default(),
             tools: ToolsConfig::default(),
             security: SecurityConfig::default(),
+            ui: UiConfig::default(),
         }
     }
 }

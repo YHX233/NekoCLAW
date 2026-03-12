@@ -28,6 +28,10 @@ pub enum Commands {
         #[arg(long)]
         no_tui: bool,
         
+        /// Start with WebUI only (no TUI), open browser automatically
+        #[arg(long)]
+        web: bool,
+        
         #[arg(short, long)]
         daemon: bool,
     },
